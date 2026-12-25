@@ -31,6 +31,7 @@ The hash covers the kit, its workflow, OpenEvolve, and the problems. It leaves o
 | `backend` | `fake` costs nothing and needs no secret. `anthropic` calls claude-haiku-5-5 |
 | `fake_inheritance` | fake model only: the share of its parent's quality that a child keeps |
 | `calls_before` | needed for `anthropic`: the calls that the study already used. No run starts that could pass 13,000 |
+| `most_dollars` | needed for `anthropic`: the most that this push may cost. It must cover $1.50 for each run, the limit of awf |
 | `earlier_runs` | numbers of earlier workflow runs of the same stage, for the analysis |
 
 With `anthropic`, `settings.py` refuses every arm, problem, or seed that the plan does not name for the stage.

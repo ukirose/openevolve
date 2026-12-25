@@ -39,7 +39,7 @@ def load_run(path=HERE / "RUN.json") -> dict:
     """RUN.json, checked. A paid run must be one that the plan describes."""
     run = json.loads(Path(path).read_text())
     wanted = {"stage", "arms", "problems", "seeds", "calls", "backend"}
-    optional = {"fake_inheritance", "calls_before", "earlier_runs"}
+    optional = {"fake_inheritance", "calls_before", "earlier_runs", "most_dollars"}
     if not wanted <= set(run) <= wanted | optional:
         raise ValueError(f"RUN.json needs {sorted(wanted)} and may have {sorted(optional)}")
     if run["backend"] not in ("fake", "anthropic"):
@@ -71,6 +71,9 @@ def load_run(path=HERE / "RUN.json") -> dict:
         total = run["calls_before"] + most_calls(run)
         if total > STUDY_CALLS:
             raise ValueError(f"this could reach {total} calls, the study ends at {STUDY_CALLS}")
+        agreed, dollars = run.get("most_dollars"), number_of_runs(run) * CREDITS_PER_RUN / 100
+        if type(agreed) not in (int, float) or not dollars <= agreed < math.inf:
+            raise ValueError(f"awf lets this spend ${dollars:.2f}. A paid run needs most_dollars of at least that")
     return run
 
 
@@ -95,9 +98,12 @@ def code_hash(root: Path = HERE.parents[1]) -> str:
     return total.hexdigest()
 
 
+def number_of_runs(run: dict) -> int:
+    return len(run["problems"]) * len(run["seeds"]) * len(run["arms"])
+
+
 def most_calls(run: dict) -> int:
-    blocks = len(run["problems"]) * len(run["seeds"])
-    return blocks * len(run["arms"]) * call_limit(run["calls"])
+    return number_of_runs(run) * call_limit(run["calls"])
 
 
 def child_env(**extra: str) -> dict:

@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import json
+import math
 import os
 import shutil
 import threading
@@ -203,6 +204,7 @@ PAID = dict(
     calls=100,
     backend="anthropic",
     calls_before=0,
+    most_dollars=3,
 )
 
 
@@ -226,6 +228,14 @@ def test_paid_run_of_the_plan_is_accepted(tmp_path):
 def test_paid_run_outside_the_plan_is_refused(tmp_path, change):
     with pytest.raises(ValueError):
         check(tmp_path, **change)
+
+
+@pytest.mark.parametrize("agreed", [2.99, None, True, "3", math.inf, math.nan])
+def test_paid_run_that_may_cost_more_than_agreed_is_refused(tmp_path, agreed):
+    """Two runs of at most $1.50"""
+    assert check(tmp_path, most_dollars=3)
+    with pytest.raises(ValueError, match="most_dollars of at least"):
+        check(tmp_path, most_dollars=agreed)
 
 
 def test_run_json_of_the_repository_is_free():
