@@ -24,7 +24,7 @@ env:
 
 jobs:
   plan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -47,7 +47,7 @@ jobs:
 
   selfcheck: # tries to break out, with the fake model and a made-up key
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -56,7 +56,7 @@ jobs:
       - &python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.12.13"
       - &packages
         name: Install the pinned packages
         run: |
@@ -116,7 +116,7 @@ jobs:
   fake: # the blocks of RUN.json with the fake model. No environment, no secret
     needs: [plan, selfcheck]
     if: needs.plan.outputs.backend == 'fake'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       contents: read
@@ -167,7 +167,7 @@ jobs:
   claude: # the blocks of RUN.json with the real model
     needs: [plan, selfcheck]
     if: needs.plan.outputs.backend == 'anthropic' && github.run_attempt == '1' # a rerun of only this job skips the job plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     environment: anthropic # holds the key or the IDs for identity federation. The job plan stops without a required reviewer and a branch rule
     permissions:
@@ -217,7 +217,7 @@ jobs:
   analyse:
     needs: [plan, fake, claude]
     if: ${{ !cancelled() && (needs.fake.result != 'skipped' || needs.claude.result != 'skipped') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
