@@ -1,0 +1,98 @@
+# Does a real preference for good parents help OpenEvolve?
+
+In 23 of 66 shipped configs the archive holds every living program. The 70 % "exploitation" draws then pick a parent like a coin toss. This folder compares that with two ways to prefer good parents, with the same number of model calls. OpenEvolve itself is unchanged.
+
+| Arm | What differs |
+|-|-|
+| S | nothing, the shipped config |
+| W | the weighted parent rule of ShinkaEvolve (arXiv 2509.19349), as a `select_parent` hook |
+| C | `archive_size: 15` |
+
+This branch is an experiment in a fork. It never becomes a pull request.
+
+## Start a stage
+
+1. Edit `RUN.json`.
+2. Commit it, and push the branch. Only a change of `RUN.json` starts the workflow.
+
+| Field | Meaning |
+|-|-|
+| `stage` | `scout`, `compare`, or `confirm` |
+| `arms`, `problems`, `seeds` | every problem with every seed is one job, and its arms run side by side |
+| `calls` | iterations of one run. The plan needs 100. A run may send a tenth more requests, for repeated ones |
+| `backend` | `fake` costs nothing and needs no secret. `anthropic` calls claude-haiku-5-5 |
+| `fake_inheritance` | fake model only: the share of its parent's quality that a child keeps |
+| `calls_before` | needed for `anthropic`: the calls that the study already used. No run starts that could pass 13,000 |
+| `earlier_runs` | numbers of earlier workflow runs of the same stage, for the analysis |
+
+With `anthropic`, `settings.py` refuses every arm, problem, or seed that the plan does not name for the stage.
+
+| Stage | arms | problems | seeds |
+|-|-|-|-|
+| `scout` | S | heilbronn_triangle, hexagon_packing/11, kissing_number | 201 |
+| `compare`, first look | S, W | the same three | 1 to 5 |
+| `compare`, second look | S, W | the same three | 6 to 10, with the first workflow run in `earlier_runs` |
+| `confirm`, only after a win | S, W, C | heilbronn_convex/13, hexagon_packing/12 | 101 to 110 |
+
+To repeat an invalid run, name only its arm, problem, and seed, and put the first workflow run into `earlier_runs`. The analysis accepts one repeat.
+
+## Read the result
+
+Open the workflow run and scroll to the summary of the job `analyse`.
+
+- The table shows for each run whether it is valid, its calls, tokens, and price. It never shows scores.
+- `awf saw` is the count of the firewall. `(!)` marks a difference from our own count. A higher count of the firewall means that a paid answer arrived too late.
+- The bold line at the end is the verdict. Until a look is complete it says `NOT COMPLETE`, and no score is shown.
+
+The artifacts `block-*` hold every program, prompt, and reply. Do not open them between the looks.
+
+## The key
+
+The model runs only in the job `claude`, which uses the GitHub environment `anthropic`. Create that environment by hand, allow only this branch, and add yourself as a required reviewer. Then choose one of two ways.
+
+- **A key.** Store it as the secret `ANTHROPIC_API_KEY` of the environment. Give the key a workspace of its own with a spend limit.
+- **No key.** Set up workload identity federation in the Claude Console for the subject `repo:OWNER/openevolve:environment:anthropic`. Store the four names as variables of the environment: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Remove the `#` before `id-token: write` in the workflow. Every step of the job can then ask GitHub for an identity token, not only the step that starts awf.
+
+Before the first counted run, start `scout` with one problem and `"calls": 3`. It shows whether the API accepts the calls, for at most four cents. Never name that workflow run in `earlier_runs`.
+
+## What runs where
+
+```
+runner ── box.py: one throwaway user for each program, no network, killed after 30 s
+  │         ▲ program     │ what its function returned
+  │         │             ▼
+  └─ awf sandbox: OpenEvolve, the shipped scorer, no key
+            │
+            ▼
+     awf sidecar: holds the key, counts, passes on ──► api.anthropic.com/v1/chat/completions
+```
+
+[awf](https://github.com/github/gh-aw-firewall) v0.30.3 is GitHub's firewall for agents. The workflow pins its action by commit, its program by SHA-256, and its images by digest.
+
+awf gives us these things:
+
+- The key goes to the sidecar. The sandbox gets a placeholder and the address of the sidecar.
+- The sandbox reaches no host except api.anthropic.com, and there it has no key.
+- The sidecar refuses other models, more calls than the arms of the job may use, and more than $1.50 for each arm.
+- `token-usage.jsonl` has tokens and price of every answered call, with the name of our run.
+
+awf does not give us these things:
+
+- It counts only answered calls. `client.py` counts every request, below the repeats of OpenEvolve and of its SDK.
+- Its price is a list price that it knows. The bill is what the Console shows. The spend limit of the workspace is the last stop.
+- Its limits hold for one job. `calls_before` is the only guard over all jobs, and you type it.
+- The key is in the environment of the step and in a file of awf on the runner while awf runs. Other steps cannot read it, but a process with root on the runner could.
+- It has no second user. It starts everything as the user of the runner, so the programs of the model run in the box outside.
+- It shares the kernel with the runner. A hole in the kernel breaks it.
+
+The program and the scorer never share a process. A program can only choose what its function returns, and the shipped scorer judges that. If a program lies about its score, it gets 0.
+
+The job `selfcheck` runs before every stage with a made-up key. It tries to reach the internet, the key, root, the files of the runner, the sidecar, and the score file. The same attempts must first succeed without walls. If one gets out, nothing else starts.
+
+## Test it here
+
+```
+python -m pytest experiments/parent-choice/tests
+```
+
+The tests need no container. They use the box without a second user, so only `selfcheck` on the runner tests the walls.

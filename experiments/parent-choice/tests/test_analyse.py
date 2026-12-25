@@ -1,0 +1,181 @@
+import json
+import math
+
+import numpy as np
+import pytest
+from analyse import analyse, main, p_value, parent_rank, slope
+from settings import KEPT_ASIDE, SCOUT, SPARE
+from simulate import made_up, run
+
+
+def flat(problem, arm, seed, value, **more):
+    """A run whose best program scores `value`"""
+    children = {i: (value * 0.5, value * (0.5 + i / 200)) for i in range(1, 101)}
+    return made_up(problem, arm, seed, children, **more)
+
+
+def grid(seeds, gain, arms="SW", problems=SCOUT, spread=0.1, **more):
+    rng = np.random.default_rng(3)
+    draw = lambda arm: 0.5 + spread * rng.normal() + (gain if arm != "S" else 0)
+    return [flat(p, a, s, draw(a), **more) for p in problems for s in seeds for a in arms]
+
+
+def verdict(runs):
+    return analyse(runs).rsplit("**", 2)[1]
+
+
+def test_p_value_equals_counting_all_orders():
+    from itertools import combinations
+
+    from scipy.stats import rankdata
+
+    a, b = [0.1, 0.4, 0.4], [0.4, 0.5, 0.9]
+    ranks = rankdata(a + b)
+    sums = [sum(ranks[list(c)]) for c in combinations(range(6), 3)]
+    assert p_value([(a, b)]) == pytest.approx(np.mean([s >= sum(ranks[3:]) for s in sums]))
+
+
+def test_p_value_of_equal_samples_is_not_small():
+    assert p_value([([0.5] * 5, [0.5] * 5)] * 3) == pytest.approx(1)
+
+
+def test_clear_difference_wins_at_the_first_look():
+    assert verdict(grid(range(1, 6), 0.4)).startswith("WIN")
+
+
+def test_clear_loss_stops_at_the_first_look():
+    assert verdict(grid(range(1, 6), -0.4)).startswith("NO GAIN")
+
+
+def test_a_gain_below_a_hundredth_does_not_win():
+    assert verdict(grid(range(1, 11), 0.005, spread=0.0001)).startswith("NO GAIN")
+
+
+def test_scores_stay_hidden_before_a_look_is_complete():
+    text = analyse(grid(range(1, 5), 0.4))
+    assert "NOT COMPLETE" in text and "median" not in text and "0.9" not in text
+
+
+def test_undecided_first_look_waits_for_the_second():
+    runs = grid(range(1, 6), 0.05)
+    assert verdict(runs).startswith("NOT COMPLETE. Look 2")
+
+
+def test_seeds_after_a_decided_look_change_nothing():
+    assert verdict(grid(range(1, 6), 0.4) + grid(range(6, 11), -0.4)).startswith("WIN")
+
+
+@pytest.mark.parametrize("inheritance, expected", [(0.5, "WIN"), (0, "NO GAIN")])
+def test_planted_inheritance_through_the_real_database(inheritance, expected):
+    """Five studies, because one study finds this gain in about nine of ten cases, as the plan says"""
+    right = 0
+    for study in range(5):
+        runs = [run(p, arm, seed + 100 * study, inheritance) for p in SCOUT for seed in range(1, 11) for arm in "SW"]
+        for r in runs:
+            r["seed"] -= 100 * study
+        right += verdict(runs).startswith(expected)
+    assert right >= 3
+
+
+def test_broken_run_needs_a_repeat_and_the_repeat_counts():
+    runs = grid(range(1, 11), 0.4)
+    runs[0]["exit"] = 1
+    assert verdict(runs).startswith("NOT COMPLETE")
+    again = flat(runs[0]["problem"], "S", runs[0]["seed"], 0.5, started=1.0)
+    text = analyse([*runs, again])
+    assert "invalid: heilbronn_triangle seed 1 arm S: exit 1" in text and "WIN" in text
+
+
+def test_block_leaves_after_two_broken_runs():
+    runs = grid(range(1, 11), 0.4)
+    runs[0]["lost"] = 4
+    text = analyse([*runs, flat("heilbronn_triangle", "S", 1, 0.5, started=1.0, lost=4)])
+    assert "| heilbronn_triangle | 4+4 |" in text and "WIN" in text
+
+
+def test_three_lost_iterations_are_allowed():
+    runs = grid(range(1, 6), 0.4)
+    runs[0]["lost"] = 3
+    assert "invalid" not in analyse(runs)
+
+
+def test_a_valid_run_may_not_be_repeated():
+    runs = grid(range(1, 6), 0.4)
+    with pytest.raises(SystemExit, match="more often"):
+        analyse([*runs, flat("heilbronn_triangle", "S", 1, 0.9, started=1.0)])
+
+
+def test_too_many_broken_runs_stop_the_study():
+    runs = grid(range(1, 6), 0.4)
+    again = []
+    for r in runs[:5]:
+        r["exit"] = 1
+        again.append(flat(r["problem"], r["arm"], r["seed"], 0.5, started=1.0))
+    assert verdict(runs + again).startswith("STOP")
+
+
+@pytest.mark.parametrize("inheritance, expected", [(0.6, "GO ON"), (0, "STOP")])
+def test_scout_reads_the_inheritance(inheritance, expected):
+    runs = [run(p, "S", 201, inheritance, stage="scout") for p in SCOUT]
+    assert slope(runs) == pytest.approx(inheritance, abs=0.15)
+    assert verdict(runs).startswith(expected)
+
+
+def test_scout_replaces_a_problem_that_is_solved_at_once():
+    runs = [run(p, "S", 201, 0.6, stage="scout") for p in SCOUT]
+    runs[0]["children"][10] = (0.5, 0.995)
+    assert verdict(runs) == f"NOT COMPLETE. Run {SPARE} as well."
+    runs.append(run(SPARE, "S", 201, 0.6, stage="scout"))
+    assert verdict(runs).startswith("GO ON")
+    runs[1]["children"] = dict(list(runs[1]["children"].items())[:20])
+    assert verdict(runs).startswith("STOP. Fewer")
+
+
+def test_confirm_tests_c_only_after_w():
+    both = grid(range(101, 111), 0.4, "SWC", KEPT_ASIDE, stage="confirm")
+    assert verdict(both) == "W AND C HOLD."
+    none = grid(range(101, 111), 0, "SWC", KEPT_ASIDE, stage="confirm")
+    assert verdict(none).startswith("NO GAIN") and "C against S" not in analyse(none)
+
+
+def test_parent_rank_separates_the_arms():
+    rank = {arm: np.mean([parent_rank(run("kissing_number", arm, s, 0.5)) for s in range(5)]) for arm in "SWC"}
+    assert rank["S"] + 0.05 < min(rank["C"], rank["W"])
+
+
+def test_files_with_odd_values_are_read(tmp_path):
+    folder = tmp_path / "block" / "S"
+    folder.mkdir(parents=True)
+    about = dict(
+        stage="compare",
+        backend="fake",
+        problem="kissing_number",
+        seed=1,
+        arm="S",
+        calls=6,
+        exit=0,
+        started=1.0,
+        seconds=60,
+    )
+    (folder / "run.json").write_text(json.dumps(about))
+    metrics = [
+        {"combined_score": 0.4},
+        {"combined_score": math.nan},
+        {"combined_score": True},
+        {"combined_score": 0.0, "error": "RUNNER ERROR: x"},
+    ]
+    rows = [
+        dict(iteration=i, parent_metrics={"combined_score": 0.1}, child_metrics=m) for i, m in enumerate(metrics, 1)
+    ]
+    (folder / "trace.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    failures = [
+        dict(iteration=5, error="No valid diffs found in response"),
+        dict(iteration=6, error="LLM generation failed: x"),
+    ]
+    (folder / "trace_failures.jsonl").write_text("\n".join(map(json.dumps, failures)))
+    text = main(tmp_path)
+    assert "NOT COMPLETE" in text
+    from analyse import read_run
+
+    r = read_run(folder)
+    assert (r["lost"], r["bad_programs"], r["bad_replies"]) == (2, 3, 1)

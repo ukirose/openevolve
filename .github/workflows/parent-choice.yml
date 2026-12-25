@@ -1,0 +1,218 @@
+# Does a real preference for good parents help OpenEvolve? See experiments/parent-choice/README.md.
+# Starts only when RUN.json changes on this branch. RUN.json says what runs, and whether the model is the fake one.
+name: parent choice
+
+on:
+  push:
+    branches: [experiment-archive-size]
+    paths: [experiments/parent-choice/RUN.json]
+
+permissions: {}
+
+concurrency: # one stage at a time, so there are never more than the 5 jobs of max-parallel
+  group: parent-choice
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # with -e and pipefail
+
+env:
+  KIT: experiments/parent-choice
+  AWF_VERSION: v0.30.3
+  AWF_SHA256: d0e9179bb5b18395303ca04826b2cb7354a7f05d4df6f06a0093cc6356b320b6
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      backend: ${{ steps.read.outputs.backend }}
+      earlier: ${{ steps.read.outputs.earlier }}
+      inheritance: ${{ steps.read.outputs.inheritance }}
+      matrix: ${{ steps.read.outputs.matrix }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        run: python3 "$KIT/plan.py" matrix | tee -a "$GITHUB_OUTPUT"
+
+  selfcheck: # tries to break out, with the fake model and a made-up key
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - &packages
+        name: Install the pinned packages
+        run: |
+          python -m pip install --no-deps --only-binary=:all: --require-hashes -r "$KIT/requirements.txt"
+      - &awf
+        name: Install awf
+        id: awf
+        uses: github/gh-aw-firewall@0b4068d2fa449668aaa535dd18ad37edfa368b7e # v0.30.3
+        with:
+          version: ${{ env.AWF_VERSION }}
+      - &awf-checksum
+        name: Compare awf with the checksum in this file
+        run: echo "$AWF_SHA256  $(command -v awf)" | sha256sum --check
+      - &box
+        name: Start the box for programs # before any step that knows a key
+        run: |
+          mkdir -p run
+          nohup python "$KIT/box.py" run/box systemd > "$RUNNER_TEMP/box.log" 2>&1 &
+          timeout 20 bash -c 'until [ -e run/box/ready ]; do sleep 0.2; done'
+      - &fake-model
+        name: Start the fake model
+        env:
+          INHERITANCE: ${{ needs.plan.outputs.inheritance }}
+        run: |
+          nohup python "$KIT/fake_model.py" 18080 "$RUNNER_TEMP/fake.jsonl" "$INHERITANCE" > "$RUNNER_TEMP/fake.log" 2>&1 &
+          timeout 20 bash -c 'until curl -fsS http://127.0.0.1:18080/ > /dev/null; do sleep 0.2; done'
+      - name: The attempts succeed without walls
+        run: python "$KIT/selfcheck.py" control
+      - name: The attempts fail in the sandbox and in the box
+        env:
+          IMAGES: ${{ steps.awf.outputs.image-tag }}
+        run: |
+          python "$KIT/plan.py" awf run/awf 6
+          ANTHROPIC_API_KEY="sk-ant-dummy-$(openssl rand -hex 16)"
+          export ANTHROPIC_API_KEY
+          awf --config run/awf/awf.json --image-tag "$IMAGES" --container-workdir "$GITHUB_WORKSPACE" -- \
+            /usr/bin/env "LD_LIBRARY_PATH=$pythonLocation/lib" "PC_BOX=$GITHUB_WORKSPACE/run/box" \
+            "$pythonLocation/bin/python" "$GITHUB_WORKSPACE/$KIT/selfcheck.py" inside
+      - name: What awf counted and what stayed alive
+        if: ${{ !cancelled() }}
+        run: |
+          sudo chown -R "$(id -u)" run/awf
+          python "$KIT/selfcheck.py" after run/awf/logs "$RUNNER_TEMP/fake.jsonl"
+      - &troubles
+        name: Logs of the helpers
+        if: failure()
+        run: tail -n 50 "$RUNNER_TEMP"/*.log
+
+  fake: # the blocks of RUN.json with the fake model. No environment, no secret
+    needs: [plan, selfcheck]
+    if: needs.plan.outputs.backend == 'fake'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    strategy: &blocks
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        block: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - *checkout
+      - *python
+      - *packages
+      - *awf
+      - *awf-checksum
+      - *box
+      - *fake-model
+      - name: Run all arms side by side
+        timeout-minutes: 335
+        env:
+          IMAGES: ${{ steps.awf.outputs.image-tag }}
+          NAME: ${{ matrix.block.name }}
+          PROBLEM: ${{ matrix.block.problem }}
+          SEED: ${{ matrix.block.seed }}
+        run: |
+          ANTHROPIC_API_KEY="sk-ant-dummy-$(openssl rand -hex 16)"
+          export ANTHROPIC_API_KEY
+          bash "$KIT/block.sh"
+      - &summary
+        name: Table of the runs, without scores
+        if: ${{ !cancelled() }}
+        env:
+          NAME: ${{ matrix.block.name }}
+        run: |
+          touch run/box/stop
+          sudo chown -R "$(id -u)" "run/results/$NAME"
+          python "$KIT/analyse.py" run/results | tee -a "$GITHUB_STEP_SUMMARY"
+      - &results
+        name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: block-${{ matrix.block.name }}-${{ github.run_attempt }}
+          path: |
+            run/results
+            !run/results/**/checkpoints
+          retention-days: 90
+      - *troubles
+
+  claude: # the blocks of RUN.json with the real model
+    needs: [plan, selfcheck]
+    if: needs.plan.outputs.backend == 'anthropic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment: anthropic # holds the secret or the names for identity federation. Give it a required reviewer
+    permissions:
+      contents: read
+      # id-token: write # needed only for identity federation, where no key is stored at all. See README.md
+    strategy: *blocks
+    steps:
+      - *checkout
+      - *python
+      - *packages
+      - *awf
+      - *awf-checksum
+      - *box
+      - name: Run all arms side by side
+        timeout-minutes: 335
+        env: # the only step that gets the key. awf hands it to its sidecar and not to the command
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AWF_AUTH_TYPE: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID && 'github-oidc' || '' }}
+          AWF_AUTH_PROVIDER: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID && 'anthropic' || '' }}
+          AWF_AUTH_ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          AWF_AUTH_ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          AWF_AUTH_ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          AWF_AUTH_ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          IMAGES: ${{ steps.awf.outputs.image-tag }}
+          NAME: ${{ matrix.block.name }}
+          PROBLEM: ${{ matrix.block.problem }}
+          SEED: ${{ matrix.block.seed }}
+        run: bash "$KIT/block.sh"
+      - *summary
+      - *results
+      - *troubles
+
+  analyse:
+    needs: [plan, fake, claude]
+    if: ${{ !cancelled() && (needs.fake.result != 'skipped' || needs.claude.result != 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read # to fetch the results of earlier_runs
+    steps:
+      - *checkout
+      - *python
+      - *packages
+      - name: Results of this workflow run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: block-*
+          path: all/${{ github.run_id }}
+      - name: Results of the earlier workflow runs of this stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EARLIER: ${{ needs.plan.outputs.earlier }}
+        run: |
+          for id in $EARLIER; do
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --pattern 'block-*' --dir "all/$id"
+          done
+      - name: The analysis of the plan
+        run: python "$KIT/analyse.py" all | tee -a "$GITHUB_STEP_SUMMARY"
