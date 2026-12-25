@@ -182,6 +182,7 @@ def test_client_counts_repeated_calls(fake, tmp_path, monkeypatch):
     rows, _ = ask(fake, tmp_path, monkeypatch, 20, 6)
     assert [r["call"] for r in rows if r["event"] == "sent"] == list(range(1, 8))  # the fifth was refused once
     assert [r["status"] for r in rows if r["event"] == "answer"].count(529) == 1
+    assert [r["model"] for r in rows if r.get("status") == 200] == ["m"] * 6  # the name that the answer gives
     headers = json.loads((tmp_path / "fake.jsonl").read_text().splitlines()[0])["headers"]
     assert headers["x-awf-caller"] == "subagent/kissing_number/1/S"
 
