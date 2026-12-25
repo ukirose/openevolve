@@ -61,7 +61,13 @@ GitHub asks you before the job `claude` starts. Compare `RUN.json` of that commi
 Then choose one of two ways to give the model access.
 
 - **A key.** Store it as the secret `ANTHROPIC_API_KEY` of the environment. Give the key a workspace of its own with a spend limit.
-- **No key.** Set up workload identity federation in the Claude Console for the subject `repo:OWNER/openevolve:environment:anthropic`. Store the four names as variables of the environment: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Remove the `#` before `id-token: write` in the workflow. Every step of the job can then ask GitHub for an identity token, not only the step that starts awf.
+- **No key.** Set up workload identity federation in the Claude Console. The subject is the output of the command below, followed by `:environment:anthropic`. In a repository with immutable subjects it contains the numbers of the owner and of the repository, and a subject without them is refused. Never shorten it with `*`, because other workflows of the repository could then get a token too. The audience is `https://api.anthropic.com` and the scope is `workspace:inference`.
+
+  ```
+  gh api repos/OWNER/openevolve/actions/oidc/customization/sub --jq .sub_claim_prefix
+  ```
+
+  Store the four names as variables of the environment: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Remove the `#` before `id-token: write` in the workflow. Every step of the job can then ask GitHub for an identity token, not only the step that starts awf.
 
 Before the first counted run, start `scout` with one problem and `"calls": 3`. It shows whether the API accepts the calls, for at most four cents. Never name that workflow run in `earlier_runs`.
 
