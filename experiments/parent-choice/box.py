@@ -132,12 +132,14 @@ def run_program(kind: str, code: str, call: str, seconds: float) -> dict:
 
 def answer(kind: str, path: Path, seconds: float) -> None:
     try:
-        question = json.loads(path.read_text())
+        with open(path, opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW)) as f:
+            question = json.loads(f.read())
         result = run_program(kind, str(question["code"]), str(question["call"]), seconds)
     except Exception as e:
         result = {"broken": f"{type(e).__name__}: {e}"[:500]}
     part = path.with_suffix(".part")
-    part.write_text(json.dumps(result))
+    with open(part, "x") as f:  # never through a file or a link that the sandbox has put there
+        f.write(json.dumps(result))
     part.rename(path.with_suffix(".answer"))
 
 

@@ -124,6 +124,33 @@ def test_box_without_systemd_is_the_runners_fault(monkeypatch):
     assert "no systemd" in box.run_program("plain", "", "f", 2)["broken"]
 
 
+@pytest.mark.parametrize("planted", ["part", "ask"])
+def test_box_does_not_follow_links(tmp_path, planted):
+    """The box runs outside of the sandbox, and the sandbox can write to its folder"""
+    folder, outside = tmp_path / "box", tmp_path / "outside.json"
+    folder.mkdir()
+    question = json.dumps({"code": "def f():\n    return 'said by the program'", "call": "f"})
+    outside.write_text(question)
+    if planted == "part":
+        (folder / "x.part").symlink_to(outside)
+        (folder / "x.ask").write_text(question)
+    else:
+        (folder / "x.ask").symlink_to(outside)
+    (folder / "y.ask").write_text(question)
+    serving = threading.Thread(target=box.serve, args=(folder, "plain", 2))
+    serving.start()
+    until = time.monotonic() + 10
+    while not (folder / "y.answer").exists() and time.monotonic() < until:
+        time.sleep(0.02)
+    time.sleep(0.5)
+    (folder / "stop").touch()
+    serving.join()
+    assert "said by the program" in (folder / "y.answer").read_text()
+    assert outside.read_text() == question
+    answer = folder / "x.answer"
+    assert not answer.exists() or "said by the program" not in answer.read_text()
+
+
 def ask(url, tmp_path, monkeypatch, limit, times):
     from client import make_client
 
