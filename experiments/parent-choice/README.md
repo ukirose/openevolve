@@ -117,7 +117,7 @@ awf gives us these things:
 
 - The key goes to the sidecar. The sandbox gets a placeholder and the address of the sidecar.
 - The sandbox reaches no host except api.anthropic.com, and there it has no key.
-- For chat completions, the sidecar refuses other models, more calls than the arms of the job may use, and more than $1.50 for each arm.
+- The sidecar refuses other models, more calls than the arms of the job may use, and more than $1.50 for each arm.
 - `token-usage.jsonl` has tokens and price of every answered call, with the name of our run.
 
 awf does not give us these things:

@@ -241,8 +241,8 @@ def failure(iteration, error, parent_id="p", finish="stop"):
     return dict(iteration=iteration, error=error, parent_id=parent_id, token_usage=finish and {"finish_reason": finish})
 
 
-def answer(number, finish="stop"):
-    return dict(event="answer", call=number, status=200, finish=finish)
+def answer(number, finish="stop", text=True):
+    return dict(event="answer", call=number, status=200, finish=finish, text=text)
 
 
 def test_files_with_odd_values_are_read(tmp_path):
@@ -299,3 +299,12 @@ def test_poor_replies_are_results(tmp_path, error, finish):
     failures = [failure(i, error, finish=finish) for i in range(1, 101)]
     run = read_run(write_run(tmp_path / "S", (), failures, [answer(i, finish) for i in range(1, 101)]))
     assert run["lost"] == 0 and run["bad_replies"] == 100 and not why_invalid(run)
+
+
+@pytest.mark.parametrize("finish, times, valid", [("stop", 3, True), ("stop", 4, False), ("length", 4, True)])
+def test_empty_replies_are_lost_unless_they_were_cut_off(tmp_path, finish, times, valid):
+    failures = [failure(i, "No valid diffs found in response") for i in range(1, times + 1)]
+    programs = [child(i, {"combined_score": 0.5}) for i in range(times + 1, 101)]
+    answers = [answer(i, finish, text=False) for i in range(1, times + 1)] + [answer(i) for i in range(times + 1, 101)]
+    run = read_run(write_run(tmp_path / "S", programs, failures, answers))
+    assert bool(why_invalid(run)) != valid

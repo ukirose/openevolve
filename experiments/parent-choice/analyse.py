@@ -84,11 +84,13 @@ def read_run(folder: Path) -> dict:
     good = [a for a in answers if a["status"] == 200]
     usage = [a.get("usage") or {} for a in good]
     filtered = sum(a.get("finish") == "content_filter" for a in good)
+    # OpenEvolve calls an empty text a reply without a valid diff. One that was cut off stays a result, as the plan says
+    empty = sum(a.get("text") is False and a.get("finish") not in ("content_filter", "length") for a in good)
     run.update(
         children=children,
         from_seed=children_of_the_seed(trace, (folder / "initial_program.py").read_text()),
         # A reply without usage leaves no finish_reason in the trace. Then the count of the client is the higher one
-        lost=max(run["calls"] - len(done) + len(lost), filtered),
+        lost=max(run["calls"] - len(done) + len(lost), filtered + empty),
         sent=sum(c["event"] == "sent" for c in calls),
         answered=len(good),
         refused=sum(a["status"] != 200 for a in answers) + filtered,

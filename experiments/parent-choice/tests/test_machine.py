@@ -193,6 +193,24 @@ def test_client_stops_at_the_limit(fake, tmp_path, monkeypatch):
     assert len((tmp_path / "fake.jsonl").read_text().splitlines()) == 3
 
 
+@pytest.mark.parametrize("content, text", [("hello", True), ("", False), (" \n", False), (None, False)])
+def test_client_notes_whether_a_reply_has_text(tmp_path, monkeypatch, content, text):
+    from client import _after
+
+    class Reply:
+        status_code, request = 200, type("Request", (), {"extensions": {"call": 1}})
+
+        async def aread(self):
+            pass
+
+        def json(self):
+            return {"model": "m", "choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("PC_CALLS_LOG", str(tmp_path / "calls.jsonl"))
+    asyncio.run(_after(Reply()))
+    assert json.loads((tmp_path / "calls.jsonl").read_text())["text"] is text
+
+
 def test_limit_is_a_tenth_above_the_iterations():
     assert call_limit(100) == 110 and call_limit(1) == 2
 

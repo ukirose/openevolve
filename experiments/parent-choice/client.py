@@ -48,7 +48,9 @@ async def _after(response) -> None:
     try:
         body = response.json()
         if response.status_code == 200:
-            row.update(model=body.get("model"), usage=body.get("usage"), finish=body["choices"][0].get("finish_reason"))
+            choice = body["choices"][0]
+            row.update(model=body.get("model"), usage=body.get("usage"), finish=choice.get("finish_reason"))
+            row["text"] = bool((choice["message"].get("content") or "").strip())
         else:
             row["error"] = str(body.get("error"))[:300]
     except Exception as e:
