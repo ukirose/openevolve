@@ -58,6 +58,14 @@ def is_refused(row: dict) -> bool:
     return (row.get("token_usage") or {}).get("finish_reason") == "content_filter"
 
 
+def children_of_the_seed(trace: list[dict], seed_program: str) -> set:
+    """Iterations whose parent is the seed program or a copy of it on another island"""
+    code = {t["child_id"]: t.get("child_code") for t in trace}
+    code.update({t["parent_id"]: t["parent_code"] for t in trace if t.get("parent_code")})
+    # A copy has an id of its own. When it leaves the archive before its first child is traced, nothing says whose copy it was
+    return {t["iteration"] for t in trace if code.get(t["parent_id"]) in (None, seed_program)}
+
+
 def read_run(folder: Path) -> dict:
     run = json.loads((folder / "run.json").read_text())
     trace, failures = lines(folder / "trace.jsonl"), lines(folder / "trace_failures.jsonl")
@@ -77,6 +85,7 @@ def read_run(folder: Path) -> dict:
     filtered = sum(a.get("finish") == "content_filter" for a in good)
     run.update(
         children=children,
+        from_seed=children_of_the_seed(trace, (folder / "initial_program.py").read_text()),
         # A reply without usage leaves no finish_reason in the trace. Then the count of the client is the higher one
         lost=max(run["calls"] - len(done) + len(lost), filtered),
         sent=sum(c["event"] == "sent" for c in calls),
@@ -152,8 +161,13 @@ def best(run: dict, until: int = 10**9) -> float:
 
 
 def pairs(run: dict) -> list[tuple[float, float]]:
-    """Valid parent and child. A parent without points is the empty seed program, which says nothing on inheritance."""
-    return [(p, c) for p, c in run["children"].values() if p and c is not None]
+    """Valid parent and child, without the children of the seed program.
+
+    The seed is a placeholder with almost no points. Its children are answers of their own, and one such parent far from
+    all others would pull the slope down.
+    """
+    valid = ((i, p, c) for i, (p, c) in run["children"].items() if p is not None and c is not None)
+    return [(p, c) for i, p, c in valid if i not in run["from_seed"]]
 
 
 def slope(runs: list[dict]) -> float:

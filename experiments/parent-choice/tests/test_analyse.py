@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 import pytest
-from analyse import analyse, main, p_value, parent_rank, read_run, slope, why_invalid
+from analyse import analyse, main, p_value, pairs, parent_rank, read_run, slope, why_invalid
 from settings import KEPT_ASIDE, SCOUT, SPARE
 from simulate import made_up, run
 
@@ -121,6 +121,30 @@ def test_scout_reads_the_inheritance(inheritance, expected):
     assert verdict(runs).startswith(expected)
 
 
+def test_slope_finds_the_planted_inheritance():
+    measured = [slope([run(p, "S", s, 0.5, stage="scout") for p in SCOUT]) for s in range(20)]
+    assert np.mean(measured) == pytest.approx(0.5, abs=0.05)
+
+
+def test_children_of_the_seed_and_of_its_copies_say_nothing_on_inheritance(tmp_path):
+    def row(i, parent, code, score, child_score):
+        more = dict(parent_id=parent, parent_metrics={"combined_score": score}, child_code=f"program {i}")
+        return {**child(i, {"combined_score": child_score}), **more, **({"parent_code": code} if code else {})}
+
+    folder = write_run(
+        tmp_path / "S",
+        [
+            row(1, "seed", "the seed program", 0.4913, 0.7),
+            row(2, "copy", "the seed program", 0.4913, 0.6),
+            row(3, "copy", None, 0.4913, 0.5),  # the copy has left the archive
+            row(4, "c1", "program 1", 0.7, 0.8),
+            row(5, "c2", None, 0.6, 0.0),  # a parent that left, and a child that is valid with 0 points
+            row(6, "c5", "program 5", 0.0, 0.3),
+        ],
+    )
+    assert pairs(read_run(folder)) == [(0.7, 0.8), (0.6, 0.0), (0.0, 0.3)]
+
+
 def test_scout_replaces_a_problem_that_is_solved_at_once():
     runs = [run(p, "S", 201, 0.6, stage="scout") for p in SCOUT]
     runs[0]["children"][10] = (0.5, 0.995)
@@ -155,6 +179,7 @@ def write_run(folder, trace=(), failures=(), answers=(), calls=100):
     folder.mkdir(parents=True)
     about = dict(stage="compare", backend="fake", problem="kissing_number", seed=1, arm="S", calls=calls, exit=0, started=1.0, seconds=60)  # fmt: skip
     (folder / "run.json").write_text(json.dumps(about))
+    (folder / "initial_program.py").write_text("the seed program")
     for name, rows in (("trace", trace), ("trace_failures", failures), ("calls", answers)):
         (folder / f"{name}.jsonl").write_text("\n".join(map(json.dumps, rows)))
     return folder
