@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 import pytest
-from analyse import analyse, main, p_value, parent_rank, slope
+from analyse import analyse, main, p_value, parent_rank, read_run, slope, why_invalid
 from settings import KEPT_ASIDE, SCOUT, SPARE
 from simulate import made_up, run
 
@@ -150,39 +150,80 @@ def test_parent_rank_separates_the_arms():
     assert rank["S"] + 0.05 < min(rank["C"], rank["W"])
 
 
-def test_files_with_odd_values_are_read(tmp_path):
-    folder = tmp_path / "block" / "S"
+def write_run(folder, trace=(), failures=(), answers=(), calls=100):
+    """The files of one run in the format of OpenEvolve's tracer and of client.py"""
     folder.mkdir(parents=True)
-    about = dict(
-        stage="compare",
-        backend="fake",
-        problem="kissing_number",
-        seed=1,
-        arm="S",
-        calls=6,
-        exit=0,
-        started=1.0,
-        seconds=60,
-    )
+    about = dict(stage="compare", backend="fake", problem="kissing_number", seed=1, arm="S", calls=calls, exit=0, started=1.0, seconds=60)  # fmt: skip
     (folder / "run.json").write_text(json.dumps(about))
+    for name, rows in (("trace", trace), ("trace_failures", failures), ("calls", answers)):
+        (folder / f"{name}.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    return folder
+
+
+def child(iteration, metrics, finish="stop"):
+    usage = {"token_usage": {"finish_reason": finish}}
+    return dict(iteration=iteration, parent_id="p", child_id=f"c{iteration}", parent_metrics={"combined_score": 0.1}, child_metrics=metrics, metadata=usage)  # fmt: skip
+
+
+def failure(iteration, error, parent_id="p", finish="stop"):
+    return dict(iteration=iteration, error=error, parent_id=parent_id, token_usage=finish and {"finish_reason": finish})
+
+
+def answer(number, finish="stop"):
+    return dict(event="answer", call=number, status=200, finish=finish)
+
+
+def test_files_with_odd_values_are_read(tmp_path):
     metrics = [
         {"combined_score": 0.4},
         {"combined_score": math.nan},
         {"combined_score": True},
         {"combined_score": 0.0, "error": "RUNNER ERROR: x"},
     ]
-    rows = [
-        dict(iteration=i, parent_metrics={"combined_score": 0.1}, child_metrics=m) for i, m in enumerate(metrics, 1)
-    ]
-    (folder / "trace.jsonl").write_text("\n".join(map(json.dumps, rows)))
-    failures = [
-        dict(iteration=5, error="No valid diffs found in response"),
-        dict(iteration=6, error="LLM generation failed: x"),
-    ]
-    (folder / "trace_failures.jsonl").write_text("\n".join(map(json.dumps, failures)))
-    text = main(tmp_path)
-    assert "NOT COMPLETE" in text
-    from analyse import read_run
-
+    failures = [failure(5, "No valid diffs found in response"), failure(6, "LLM generation failed: x", finish=None)]
+    trace = [child(i, m) for i, m in enumerate(metrics, 1)]
+    folder = write_run(tmp_path / "block" / "S", trace, failures, calls=6)
+    assert "NOT COMPLETE" in main(tmp_path)
     r = read_run(folder)
     assert (r["lost"], r["bad_programs"], r["bad_replies"]) == (2, 3, 1)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        lambda i: (failure(i, "LLM returned None response", finish="content_filter"), "content_filter"),
+        lambda i: (failure(i, "LLM returned None response"), "stop"),
+        lambda i: (failure(i, "No valid diffs found in response", finish="content_filter"), "content_filter"),
+        lambda i: (failure(i, "No valid diffs found in response", finish=None), "content_filter"),
+        lambda i: (failure(i, "Iteration timed out after 1980s", None, None), "stop"),
+        lambda i: (failure(i, "[Errno 28] No space left on device", None, None), "stop"),
+        lambda i: (failure(i, "A process in the process pool was terminated abruptly", None, None), "stop"),
+        lambda i: (failure(i, "LLM generation failed: Error code: 529", finish=None), "stop"),
+        lambda i: (child(i, {"combined_score": 0.5}, "content_filter"), "content_filter"),
+        lambda i: (child(i, {"error": 0.0, "timeout": True}), "stop"),
+        lambda i: (child(i, {"combined_score": 0.0, "error": "RUNNER ERROR: x"}), "stop"),
+    ],
+)
+@pytest.mark.parametrize("times", [3, 4])
+def test_more_than_three_iterations_lost_to_api_or_runner_are_invalid(tmp_path, bad, times):
+    good = [child(i, {"combined_score": 0.5}) for i in range(times + 1, 101)]
+    rows, finish = zip(*map(bad, range(1, times + 1)))
+    answers = [answer(i, f) for i, f in enumerate([*finish, *["stop"] * len(good)], 1)]
+    programs = [r for r in rows if "child_id" in r]
+    failures = [r for r in rows if "child_id" not in r]
+    run = read_run(write_run(tmp_path / "S", programs + good, failures, answers))
+    assert run["lost"] == times and bool(why_invalid(run)) == (times > 3)
+
+
+@pytest.mark.parametrize(
+    "error, finish",
+    [
+        ("LLM returned None response (response was cut off at llm.max_tokens)", "length"),
+        ("No valid diffs found in response (response was cut off at llm.max_tokens)", "length"),
+        ("None of the 1 SEARCH block(s) matched the parent program", "stop"),
+    ],
+)
+def test_poor_replies_are_results(tmp_path, error, finish):
+    failures = [failure(i, error, finish=finish) for i in range(1, 101)]
+    run = read_run(write_run(tmp_path / "S", (), failures, [answer(i, finish) for i in range(1, 101)]))
+    assert run["lost"] == 0 and run["bad_replies"] == 100 and not why_invalid(run)

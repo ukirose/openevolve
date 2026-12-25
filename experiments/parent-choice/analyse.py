@@ -22,6 +22,9 @@ from settings import KEPT_ASIDE, SCOUT, SPARE, STAGES, TOO_GOOD, call_limit
 
 MOST_LOST = 3
 RUNNER_ERROR = "RUNNER ERROR"
+NO_TEXT = (
+    "LLM returned None response"  # exactly this. A reply that was cut off carries a remark behind it and is a result
+)
 LOOKS = ((range(1, 6), 0.005), (range(1, 11), 0.048))  # seeds of the look, p needed to win
 STOP_ABOVE = 0.5
 NEEDED_GAIN, NEEDED_PROBLEMS = 0.01, 2
@@ -44,26 +47,45 @@ def score(metrics: dict):
     return float(value) if math.isfinite(value) else None
 
 
+def is_lost(failure: dict) -> bool:
+    """Whether an iteration without a program tells nothing about the arm, because the API or the runner spoiled it"""
+    # Timeouts, dead workers and errors of the worker are traced without a parent. A reply that was read has one.
+    no_reply = failure.get("parent_id") is None or failure["error"].startswith("LLM generation failed")
+    return no_reply or failure["error"] == NO_TEXT or is_refused(failure)
+
+
+def is_refused(row: dict) -> bool:
+    return (row.get("token_usage") or {}).get("finish_reason") == "content_filter"
+
+
 def read_run(folder: Path) -> dict:
     run = json.loads((folder / "run.json").read_text())
     trace, failures = lines(folder / "trace.jsonl"), lines(folder / "trace_failures.jsonl")
     calls = lines(folder / "calls.jsonl")
     answers = [c for c in calls if c["event"] == "answer"]
     children = {t["iteration"]: (score(t["parent_metrics"]), score(t["child_metrics"])) for t in trace}
-    runner = sum(str(t["child_metrics"].get("error", "")).startswith(RUNNER_ERROR) for t in trace)
-    done = set(children) | {f["iteration"] for f in failures if not f["error"].startswith("LLM generation failed")}
+    lost = {f["iteration"] for f in failures if is_lost(f)}
+    for t in trace:
+        metrics = t["child_metrics"]
+        # OpenEvolve's own time limit is far above ours, so only a runner that stands still reaches it
+        runner = str(metrics.get("error", "")).startswith(RUNNER_ERROR) or metrics.get("timeout")
+        if runner or is_refused(t.get("metadata") or {}):
+            lost.add(t["iteration"])
+    done = set(children) | {f["iteration"] for f in failures}
     good = [a for a in answers if a["status"] == 200]
     usage = [a.get("usage") or {} for a in good]
+    filtered = sum(a.get("finish") == "content_filter" for a in good)
     run.update(
         children=children,
-        lost=run["calls"] - len(done) + runner,
+        # A reply without usage leaves no finish_reason in the trace. Then the count of the client is the higher one
+        lost=max(run["calls"] - len(done) + len(lost), filtered),
         sent=sum(c["event"] == "sent" for c in calls),
         answered=len(good),
-        refused=sum(a["status"] != 200 for a in answers) + sum(a.get("finish") == "content_filter" for a in good),
+        refused=sum(a["status"] != 200 for a in answers) + filtered,
         cut_off=sum(a.get("finish") == "length" for a in good),
         bad_programs=sum(s is None for _, s in children.values()),
         too_good=sum(t["child_metrics"].get("error") == TOO_GOOD for t in trace),
-        bad_replies=len(done) - len(children),
+        bad_replies=len(done - lost - set(children)),
         tokens_in=sum(u.get("prompt_tokens", 0) for u in usage),
         tokens_out=sum(u.get("completion_tokens", 0) for u in usage),
         folder=str(folder),

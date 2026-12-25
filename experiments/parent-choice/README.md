@@ -41,6 +41,7 @@ To repeat an invalid run, name only its arm, problem, and seed, and put the firs
 Open the workflow run and scroll to the summary of the job `analyse`.
 
 - The table shows for each run whether it is valid, its calls, tokens, and price. It never shows scores.
+- A run is invalid when more than 3 iterations are lost to the API or the runner. Lost are API errors, replies that the API filtered (`content_filter`), replies without text, timeouts of an iteration, dead workers, and programs that the box could not run. A reply that was cut off at `max_tokens`, a bad diff, and a bad program are results.
 - `awf saw` is the count of the firewall. `(!)` marks a difference from our own count. A higher count of the firewall means that a paid answer arrived too late.
 - The bold line at the end is the verdict. Until a look is complete it says `NOT COMPLETE`, and no score is shown.
 
