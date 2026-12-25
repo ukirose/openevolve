@@ -87,7 +87,9 @@ awf does not give us these things:
 
 The program and the scorer never share a process. A program can only choose what its function returns, and the shipped scorer judges that. An answer above 1.001 times the best known value gets 0 in every arm, and the job `analyse` lists it for a check by hand. This stops the known hole of the hexagon scorer, which accepts an outer side of 1e-9. A wrong answer that a shipped scorer accepts and rates below 1.001 is not noticed.
 
-The job `selfcheck` runs before every stage with a made-up key. It tries to reach the internet, the key, root, the files of the runner, the sidecar, and the score file. The same attempts must first succeed without walls. If one gets out, nothing else starts.
+The job `selfcheck` runs before every stage with a made-up key. It tries to reach the internet, the key, root, the files of the runner, the sidecar, and the score file. If one gets out, or an attempt itself crashes, nothing else starts.
+
+An attempt that fails for its own reasons proves nothing. So 14 of the 17 attempts must first succeed on the runner without walls, and the search for the key must find a made-up key in a file and in a process. Three attempts have no such control: the sidecar, the metadata service, and the write to the system.
 
 ## Test it here
 
