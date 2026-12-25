@@ -1,16 +1,20 @@
 """What the workflow asks before it starts.
 
-plan.py matrix               the blocks of RUN.json for $GITHUB_OUTPUT. Fails when RUN.json is not allowed
+plan.py matrix               the blocks of RUN.json for $GITHUB_OUTPUT. Fails when RUN.json is not allowed, or when a
+                             run with the real model could start without a click of a person
 plan.py awf FOLDER [TURNS]   writes the config of awf, with the limits of one block, to FOLDER/awf.json
 """
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 from settings import CREDITS_PER_RUN, MODEL, call_limit, load_run
 
 FAKE = "http://host.docker.internal:18080"
+ENVIRONMENT = "anthropic"  # the same name stands in the job claude of the workflow
 
 
 def matrix(run: dict) -> list[dict]:
@@ -37,9 +41,37 @@ def awf_config(run: dict, folder: Path, turns: int = 0) -> dict:
     }
 
 
+def github(path: str) -> dict:
+    """What the API of GitHub says about this repository. Empty when it does not answer or knows no such thing"""
+    done = subprocess.run(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"], capture_output=True)
+    return json.loads(done.stdout) if done.returncode == 0 else {}
+
+
+def refuse_repeat() -> None:
+    """A rerun spends again, and GitHub starts it without a new commit of RUN.json"""
+    if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
+        raise SystemExit("A run with the real model is never rerun. Commit a new RUN.json with a new calls_before.")
+
+
+def refuse_without_approval() -> None:
+    """GitHub creates a missing environment without any rule when a job names it. Then nobody would be asked."""
+    environment = github(f"environments/{ENVIRONMENT}")
+    rules = {rule["type"]: rule for rule in environment.get("protection_rules", [])}
+    if not rules.get("required_reviewers", {}).get("reviewers"):
+        raise SystemExit(f"The environment {ENVIRONMENT} has no required reviewer, or cannot be read.")
+    # "Protected branches only" lets every branch pass in a repository without a protected branch
+    chosen = (environment.get("deployment_branch_policy") or {}).get("custom_branch_policies")
+    if "branch_policy" not in rules or not chosen:
+        raise SystemExit(f"The environment {ENVIRONMENT} has no rule that names its branches.")
+
+
 if __name__ == "__main__":
     run = load_run()
+    if run["backend"] == "anthropic":
+        refuse_repeat()
     if sys.argv[1] == "matrix":
+        if run["backend"] == "anthropic":
+            refuse_without_approval()
         blocks = matrix(run)
         if len(blocks) > 256:
             raise SystemExit("GitHub allows 256 jobs")

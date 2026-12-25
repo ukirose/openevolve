@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # to read the rules of the environment
     outputs:
       backend: ${{ steps.read.outputs.backend }}
       earlier: ${{ steps.read.outputs.earlier }}
@@ -39,6 +40,8 @@ jobs:
         with:
           persist-credentials: false
       - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 "$KIT/plan.py" matrix | tee -a "$GITHUB_OUTPUT"
 
   selfcheck: # tries to break out, with the fake model and a made-up key
@@ -155,10 +158,10 @@ jobs:
 
   claude: # the blocks of RUN.json with the real model
     needs: [plan, selfcheck]
-    if: needs.plan.outputs.backend == 'anthropic'
+    if: needs.plan.outputs.backend == 'anthropic' && github.run_attempt == '1' # a rerun of only this job skips the job plan
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    environment: anthropic # holds the secret or the names for identity federation. Give it a required reviewer
+    environment: anthropic # holds the secret or the names for identity federation. The job plan stops without a required reviewer and a branch rule
     permissions:
       contents: read
       # id-token: write # needed only for identity federation, where no key is stored at all. See README.md

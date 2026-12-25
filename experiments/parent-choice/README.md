@@ -48,7 +48,17 @@ The artifacts `block-*` hold every program, prompt, and reply. Do not open them 
 
 ## The key
 
-The model runs only in the job `claude`, which uses the GitHub environment `anthropic`. Create that environment by hand, allow only this branch, and add yourself as a required reviewer. Then choose one of two ways.
+The model runs only in the job `claude`, which uses the GitHub environment `anthropic`. Create that environment by hand:
+
+1. Add yourself under **Required reviewers**.
+2. Under **Deployment branches and tags**, choose **Selected branches and tags** and add only this branch.
+3. Turn off **Allow administrators to bypass configured protection rules**.
+
+The job `plan` reads the first two rules from GitHub and stops a run with `anthropic` when one is missing. It cannot see whether the branch in the second rule is the right one, and it does not check the third. It also stops every rerun. To repeat a run, commit a new `RUN.json`.
+
+GitHub asks you before the job `claude` starts. Compare `RUN.json` of that commit with what you agreed to, and only then approve.
+
+Then choose one of two ways to give the model access.
 
 - **A key.** Store it as the secret `ANTHROPIC_API_KEY` of the environment. Give the key a workspace of its own with a spend limit.
 - **No key.** Set up workload identity federation in the Claude Console for the subject `repo:OWNER/openevolve:environment:anthropic`. Store the four names as variables of the environment: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Remove the `#` before `id-token: write` in the workflow. Every step of the job can then ask GitHub for an identity token, not only the step that starts awf.
