@@ -223,12 +223,14 @@ def test_arms_differ_only_where_they_should(tmp_path):
 
 
 def test_whole_small_run(fake, tmp_path):
+    from settings import code_hash
     from whole_run import whole_run
 
     out = whole_run(tmp_path, fake)
     calls = load_run()["calls"]
     for arm in "SW":
         run = read_run(out / arm)
+        assert run["code"] == code_hash()
         assert run["exit"] == 0, (out / arm / "log.txt").read_text()[-3000:]
         assert run["lost"] == 0 and len(run["children"]) + run["bad_replies"] == calls
         assert run["bad_programs"] >= 3 and max(s or 0 for _, s in run["children"].values()) < 0.4

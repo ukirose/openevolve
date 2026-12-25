@@ -199,6 +199,23 @@ def test_programs_above_the_best_known_value_are_listed():
     assert listed == ["- check by hand: heilbronn_triangle seed 1 arm S: 2 programs above the best known value"]
 
 
+def test_runs_of_different_code_are_refused():
+    runs = grid(range(1, 6), 0.4)
+    for r in runs:
+        r["code"] = "another parent rule" if r["seed"] > 2 else "same"
+    with pytest.raises(SystemExit, match="different code"):
+        analyse(runs)
+
+
+def test_runs_must_have_the_frozen_code(tmp_path, monkeypatch):
+    monkeypatch.setattr("analyse.FROZEN", tmp_path / "FROZEN.txt")
+    (tmp_path / "FROZEN.txt").write_text("same\n")
+    assert verdict(grid(range(1, 6), 0.4)).startswith("WIN")
+    (tmp_path / "FROZEN.txt").write_text("what was agreed\n")
+    with pytest.raises(SystemExit, match="FROZEN.txt"):
+        analyse(grid(range(1, 6), 0.4))
+
+
 def test_parent_rank_separates_the_arms():
     rank = {arm: np.mean([parent_rank(run("kissing_number", arm, s, 0.5)) for s in range(5)]) for arm in "SWC"}
     assert rank["S"] + 0.05 < min(rank["C"], rank["W"])
@@ -207,7 +224,7 @@ def test_parent_rank_separates_the_arms():
 def write_run(folder, trace=(), failures=(), answers=(), calls=100):
     """The files of one run in the format of OpenEvolve's tracer and of client.py"""
     folder.mkdir(parents=True)
-    about = dict(stage="compare", backend="fake", problem="kissing_number", seed=1, arm="S", calls=calls, exit=0, started=1.0, seconds=60)  # fmt: skip
+    about = dict(stage="compare", backend="fake", problem="kissing_number", seed=1, arm="S", calls=calls, exit=0, started=1.0, seconds=60, code="same")  # fmt: skip
     (folder / "run.json").write_text(json.dumps(about))
     (folder / "initial_program.py").write_text("the seed program")
     for name, rows in (("trace", trace), ("trace_failures", failures), ("calls", answers)):

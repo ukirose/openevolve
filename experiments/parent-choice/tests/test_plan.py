@@ -48,6 +48,32 @@ sys.exit(found is None)
     return plan
 
 
+def test_hash_changes_with_the_code_and_not_with_the_stage(tmp_path):
+    root = KIT.parents[1]
+    for part in ("experiments/parent-choice", "openevolve", "examples/alphaevolve_math_problems"):
+        shutil.copytree(root / part, tmp_path / part)
+    flow = tmp_path / ".github" / "workflows" / "parent-choice.yml"
+    flow.parent.mkdir(parents=True)
+    shutil.copy(root / ".github" / "workflows" / "parent-choice.yml", flow)
+    kit = tmp_path / "experiments" / "parent-choice"
+    code = lambda: subprocess.run(
+        [sys.executable, str(kit / "plan.py"), "code"], capture_output=True, text=True, check=True
+    ).stdout
+
+    first = code()
+    assert len(first.strip()) == 64
+    for name in ("RUN.json", "README.md", "FROZEN.txt", "tests/test_plan.py", "__pycache__/plan.pyc"):
+        (kit / name).parent.mkdir(exist_ok=True)
+        (kit / name).write_text("{}")
+        assert code() == first, name
+    seen = {first}
+    for path in (kit / "parents.py", kit / "requirements.txt", flow, tmp_path / "openevolve" / "database.py",
+                 tmp_path / "examples/alphaevolve_math_problems/kissing_number/config.yaml"):  # fmt: skip
+        path.write_text(path.read_text() + "\n# changed\n")
+        seen.add(code())
+    assert len(seen) == 6
+
+
 def test_paid_run_starts_with_a_reviewer_and_a_branch_rule(plan):
     done = plan("matrix")
     assert done.returncode == 0 and "backend=anthropic" in done.stdout, done.stderr

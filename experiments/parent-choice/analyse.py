@@ -18,8 +18,9 @@ import numpy as np
 from scipy.stats import rankdata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from settings import KEPT_ASIDE, SCOUT, SPARE, STAGES, TOO_GOOD, call_limit
+from settings import HERE, KEPT_ASIDE, SCOUT, SPARE, STAGES, TOO_GOOD, call_limit
 
+FROZEN = HERE / "FROZEN.txt"
 MOST_LOST = 3
 RUNNER_ERROR = "RUNNER ERROR"
 NO_TEXT = (
@@ -333,6 +334,11 @@ def analyse(runs: list[dict]) -> str:
     [stage] = {r["stage"] for r in runs} or {None}
     if len({r["backend"] for r in runs}) != 1 or len({r["calls"] for r in runs}) != 1:
         raise SystemExit("runs with different models or lengths do not belong together")
+    code = {r["code"] for r in runs}
+    if len(code) != 1:
+        raise SystemExit("runs of different code do not belong together")
+    if FROZEN.exists() and code != {FROZEN.read_text().strip()}:
+        raise SystemExit("the code of these runs is not the code of FROZEN.txt")
     out = [f"## Stage {stage}, backend {runs[0]['backend']}", ""]
     if runs[0]["backend"] == "fake":
         out += ["**Fake model. This tests the machine and says nothing about OpenEvolve.**", ""]

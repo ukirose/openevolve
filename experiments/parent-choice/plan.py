@@ -3,6 +3,7 @@
 plan.py matrix               the blocks of RUN.json for $GITHUB_OUTPUT. Fails when RUN.json is not allowed, or when a
                              run with the real model could start without a click of a person
 plan.py awf FOLDER [TURNS]   writes the config of awf, with the limits of one block, to FOLDER/awf.json
+plan.py code                 the hash of the code, for FROZEN.txt
 """
 
 import json
@@ -11,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from settings import CREDITS_PER_RUN, MODEL, call_limit, load_run
+from settings import CREDITS_PER_RUN, MODEL, call_limit, code_hash, load_run
 
 FAKE = "http://host.docker.internal:18080"
 ENVIRONMENT = "anthropic"  # the same name stands in the job claude of the workflow
@@ -66,6 +67,9 @@ def refuse_without_approval() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "code":
+        print(code_hash())
+        sys.exit()
     run = load_run()
     if run["backend"] == "anthropic":
         refuse_repeat()

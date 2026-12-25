@@ -10,6 +10,14 @@ In 23 of 66 shipped configs the archive holds every living program. The 70 % "ex
 
 This branch is an experiment in a fork. It never becomes a pull request.
 
+## Freeze the code before the first counted run
+
+```
+python experiments/parent-choice/plan.py code > experiments/parent-choice/FROZEN.txt
+```
+
+The hash covers the kit, its workflow, OpenEvolve, and the problems. It leaves out `RUN.json`, this README, and the tests. Every run stores the hash of its own code. The analysis stops when the runs differ from each other, or from `FROZEN.txt` when that file exists.
+
 ## Start a stage
 
 1. Edit `RUN.json`.

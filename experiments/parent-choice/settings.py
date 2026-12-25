@@ -1,5 +1,6 @@
 """What every arm shares, and the reader of RUN.json. Nothing here depends on the arm except ARMS itself."""
 
+import hashlib
 import json
 import math
 import os
@@ -71,6 +72,27 @@ def load_run(path=HERE / "RUN.json") -> dict:
         if total > STUDY_CALLS:
             raise ValueError(f"this could reach {total} calls, the study ends at {STUDY_CALLS}")
     return run
+
+
+def code_hash(root: Path = HERE.parents[1]) -> str:
+    """One hash over everything that can change a result: this kit, its workflow, OpenEvolve and the problems.
+
+    A commit says less, because every stage starts with a new commit of RUN.json. RUN.json, FROZEN.txt, the README and the
+    tests are left out.
+    """
+    kit, problems = (root / folder.relative_to(HERE.parents[1]) for folder in (HERE, PROBLEMS))
+    files = [
+        *kit.glob("*.py"),
+        kit / "block.sh",
+        kit / "requirements.txt",
+        root / ".github/workflows/parent-choice.yml",
+    ]
+    files += [p for top in (root / "openevolve", problems) for p in top.rglob("*") if p.is_file()]
+    names = {p.relative_to(root).as_posix(): p for p in files if "__pycache__" not in p.parts and p.name != ".DS_Store"}
+    total = hashlib.sha256()
+    for name in sorted(names):
+        total.update(f"{name} {hashlib.sha256(names[name].read_bytes()).hexdigest()}\n".encode())
+    return total.hexdigest()
 
 
 def most_calls(run: dict) -> int:

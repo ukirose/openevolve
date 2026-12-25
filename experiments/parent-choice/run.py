@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from settings import HERE, MAX_TOKENS, MODEL, PROBLEMS, call_limit, child_env, load_run
+from settings import HERE, MAX_TOKENS, MODEL, PROBLEMS, call_limit, child_env, code_hash, load_run
 
 sys.path.insert(1, str(HERE.parents[1]))  # this OpenEvolve, not an installed one
 from client import LIMIT, LOG, NAME, make_client
@@ -68,13 +68,14 @@ def one_arm(problem: str, seed: int, out: Path, arm: str) -> None:
 
 def block(problem: str, seed: int, out: Path) -> None:
     run = load_run()
-    started, processes = time.time(), {}
+    started, processes, code_of_all = time.time(), {}, code_hash()
 
     def note(arm: str, code) -> None:
         about = {
             "stage": run["stage"], "backend": run["backend"], "problem": problem, "seed": seed, "arm": arm,
             "calls": run["calls"], "exit": code, "started": started, "seconds": round(time.time() - started),
             "python": platform.python_version(), "commit": os.environ.get("PC_COMMIT", ""),
+            "code": code_of_all,
         }  # fmt: skip
         (out / arm / "run.json").write_text(json.dumps(about, indent=1))
 
