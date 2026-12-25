@@ -69,6 +69,10 @@ The study misses most gains of a likely size. The table comes from 800 simulated
 
 With an inheritance of about 0.35, where the scout says `GO ON`, the simulated gain of W was 0.57 to 0.66 spreads.
 
+## Before the real model
+
+`plan.py` refuses the real model until a selfcheck of exactly this code was green. Start any run with `"backend": "fake"` for that. The job `selfcheck` then leaves an artifact with the hash of the code, which counts for 90 days. After a change of the code, start the fake run again.
+
 ## The key
 
 The model runs only in the job `claude`, which uses the GitHub environment `anthropic`. Create that environment by hand:

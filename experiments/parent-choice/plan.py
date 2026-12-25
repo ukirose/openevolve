@@ -1,8 +1,10 @@
 """What the workflow asks before it starts.
 
 plan.py matrix               the blocks of RUN.json for $GITHUB_OUTPUT. Fails when RUN.json is not allowed, or when a
-                             run with the real model could start without a click of a person
+                             run with the real model could start without a click of a person or
+                             without a green selfcheck of this code
 plan.py awf FOLDER [TURNS]   writes the config of awf, with the limits of one block, to FOLDER/awf.json
+                             TURNS is for the selfcheck, which never calls the real model
 plan.py code                 the hash of the code, for FROZEN.txt
 """
 
@@ -16,6 +18,7 @@ from settings import CREDITS_PER_RUN, MODEL, call_limit, code_hash, load_run
 
 FAKE = "http://host.docker.internal:18080"
 ENVIRONMENT = "anthropic"  # the same name stands in the job claude of the workflow
+SELFCHECKED = "selfcheck-green-"
 
 
 def matrix(run: dict) -> list[dict]:
@@ -25,7 +28,7 @@ def matrix(run: dict) -> list[dict]:
 
 
 def awf_config(run: dict, folder: Path, turns: int = 0) -> dict:
-    fake = run["backend"] == "fake"
+    fake = run["backend"] == "fake" or turns > 0
     return {
         "network": {"allowDomains": ["host.docker.internal" if fake else "api.anthropic.com"], "isolation": True},
         "apiProxy": {
@@ -66,6 +69,17 @@ def refuse_without_approval() -> None:
         raise SystemExit(f"The environment {ENVIRONMENT} has no rule that names its branches.")
 
 
+def refuse_unchecked_code() -> None:
+    """The job selfcheck leaves an artifact named after the hash of the code when every wall held. GitHub keeps it 90 days."""
+    found = github(f"actions/artifacts?per_page=100&name={SELFCHECKED}{code_hash()}").get("artifacts", [])
+    # A pull request of a stranger can leave artifacts here too. Its run has another head repository
+    ours = [a for a in found if a["workflow_run"]["head_repository_id"] == a["workflow_run"]["repository_id"]]
+    if all(a["expired"] for a in ours):
+        raise SystemExit(
+            'No selfcheck of exactly this code was green in the last 90 days. Run it with "backend": "fake" first.'
+        )
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "code":
         print(code_hash())
@@ -76,10 +90,12 @@ if __name__ == "__main__":
     if sys.argv[1] == "matrix":
         if run["backend"] == "anthropic":
             refuse_without_approval()
+            refuse_unchecked_code()
         blocks = matrix(run)
         if len(blocks) > 256:
             raise SystemExit("GitHub allows 256 jobs")
         print(f"backend={run['backend']}")
+        print(f"selfchecked={SELFCHECKED}{code_hash()}")
         print(f"earlier={' '.join(map(str, run.get('earlier_runs', [])))}")
         print(f"inheritance={run.get('fake_inheritance', 0.5)}")
         print(f"matrix={json.dumps(blocks)}")

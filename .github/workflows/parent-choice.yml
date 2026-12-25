@@ -28,12 +28,13 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # to read the rules of the environment
+      actions: read # to read the rules of the environment and the marks of green selfchecks
     outputs:
       backend: ${{ steps.read.outputs.backend }}
       earlier: ${{ steps.read.outputs.earlier }}
       inheritance: ${{ steps.read.outputs.inheritance }}
       matrix: ${{ steps.read.outputs.matrix }}
+      selfchecked: ${{ steps.read.outputs.selfchecked }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,6 +100,14 @@ jobs:
         run: |
           sudo chown -R "$(id -u)" run/awf
           python "$KIT/selfcheck.py" after run/awf/logs "$RUNNER_TEMP/fake.jsonl"
+      - name: Mark this code as checked # only when every step before was green. plan.py looks for it before a paid run
+        run: echo green > run/selfcheck.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.plan.outputs.selfchecked }}
+          path: run/selfcheck.txt
+          overwrite: true
+          retention-days: 90
       - &troubles
         name: Logs of the helpers
         if: failure()

@@ -13,6 +13,7 @@ from test_machine import PAID
 REVIEWER = {"type": "required_reviewers", "reviewers": [{"type": "User", "reviewer": {"login": "somebody"}}]}
 BRANCH = {"type": "branch_policy"}
 CHOSEN = {"protected_branches": False, "custom_branch_policies": True}
+OURS, FORK = (dict(repository_id=1, head_repository_id=i) for i in (1, 2))
 APPROVED = dict(protection_rules=[REVIEWER, BRANCH], deployment_branch_policy=CHOSEN)
 
 
@@ -33,8 +34,18 @@ sys.exit(found is None)
 """)
     gh.chmod(0o755)
 
-    def plan(*args, run=PAID, environment=APPROVED, attempt="1"):
-        answers = {"repos/o/r/environments/anthropic": environment}
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    shutil.copy(KIT.parents[1] / ".github" / "workflows" / "parent-choice.yml", tmp_path / ".github" / "workflows")
+    for file in ("block.sh", "requirements.txt"):
+        shutil.copy(KIT / file, kit)
+    code = subprocess.run([sys.executable, str(kit / "plan.py"), "code"], capture_output=True, text=True).stdout.strip()
+    green = [dict(expired=False, workflow_run=OURS)]
+
+    def plan(*args, run=PAID, environment=APPROVED, attempt="1", marks=green, marked=code):
+        answers = {
+            "repos/o/r/environments/anthropic": environment,
+            f"repos/o/r/actions/artifacts?per_page=100&name=selfcheck-green-{marked}": {"artifacts": marks},
+        }
         (tmp_path / "github.json").write_text(json.dumps(answers))
         (kit / "RUN.json").write_text(json.dumps(run))
         env = {
@@ -103,5 +114,29 @@ def test_paid_run_is_never_rerun(plan, tmp_path, attempt):
     assert not (tmp_path / "awf").exists()
 
 
-def test_fake_run_needs_no_environment(plan):
-    assert plan("matrix", run={**PAID, "backend": "fake"}, environment=None, attempt="2").returncode == 0
+@pytest.mark.parametrize(
+    "marks",
+    [
+        dict(marks=[]),
+        dict(marked="0" * 64),
+        dict(marks=[dict(expired=True, workflow_run=OURS)]),
+        dict(marks=[dict(expired=False, workflow_run=FORK)]),
+    ],
+)
+def test_real_model_is_refused_until_a_selfcheck_of_this_code_was_green(plan, marks):
+    done = plan("matrix", **marks)
+    assert done.returncode and "selfcheck" in done.stderr and not done.stdout
+
+
+def test_fake_run_needs_no_environment_and_no_mark(plan):
+    done = plan("matrix", run={**PAID, "backend": "fake"}, environment=None, attempt="2", marks=[])
+    assert done.returncode == 0
+
+
+def test_selfcheck_never_calls_the_real_model(plan, tmp_path):
+    """Also not the selfcheck that runs before the paid jobs"""
+    hosts = {}
+    for name, turns in (("block", []), ("selfcheck", ["6"])):
+        assert plan("awf", str(tmp_path / name), *turns).returncode == 0
+        hosts[name] = json.loads((tmp_path / name / "awf.json").read_text())["network"]["allowDomains"]
+    assert hosts == {"block": ["api.anthropic.com"], "selfcheck": ["host.docker.internal"]}
