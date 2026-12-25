@@ -104,7 +104,7 @@ def server(port: int, log: str, inheritance: float, host: str = "0.0.0.0") -> Th
                     row = {"call": number, "model": body["model"], "max_tokens": body.get("max_tokens")}
                     row["headers"] = {k.lower(): v for k, v in self.headers.items()}
                     f.write(json.dumps(row) + "\n")
-            usage = {"prompt_tokens": len(prompt) // 4, "completion_tokens": len(text) // 4}
+            usage = {"prompt_tokens": max(1, len(prompt) // 4), "completion_tokens": max(1, len(text) // 4)}
             usage["total_tokens"] = sum(usage.values())
             message = {"role": "assistant", "content": text}
             self.send(200, {"id": f"fake-{number}", "object": "chat.completion", "created": 0, "model": body["model"],

@@ -2,7 +2,7 @@
   "stage": "compare",
   "arms": ["S", "W"],
   "problems": ["kissing_number"],
-  "seeds": [2],
+  "seeds": [3],
   "calls": 24,
   "backend": "fake",
   "fake_inheritance": 0.5
