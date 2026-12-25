@@ -18,7 +18,7 @@ import numpy as np
 from scipy.stats import rankdata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from settings import KEPT_ASIDE, SCOUT, SPARE, STAGES, call_limit
+from settings import KEPT_ASIDE, SCOUT, SPARE, STAGES, TOO_GOOD, call_limit
 
 MOST_LOST = 3
 RUNNER_ERROR = "RUNNER ERROR"
@@ -62,6 +62,7 @@ def read_run(folder: Path) -> dict:
         refused=sum(a["status"] != 200 for a in answers) + sum(a.get("finish") == "content_filter" for a in good),
         cut_off=sum(a.get("finish") == "length" for a in good),
         bad_programs=sum(s is None for _, s in children.values()),
+        too_good=sum(t["child_metrics"].get("error") == TOO_GOOD for t in trace),
         bad_replies=len(done) - len(children),
         tokens_in=sum(u.get("prompt_tokens", 0) for u in usage),
         tokens_out=sum(u.get("completion_tokens", 0) for u in usage),
@@ -287,6 +288,11 @@ def analyse(runs: list[dict]) -> str:
         out += ["**Fake model. This tests the machine and says nothing about OpenEvolve.**", ""]
     settled, invalid = settle(runs)
     out += [f"- invalid: {r['problem']} seed {r['seed']} arm {r['arm']}: {why_invalid(r)}" for r in invalid]
+    out += [
+        f"- check by hand: {r['problem']} seed {r['seed']} arm {r['arm']}: {r['too_good']} programs above the best known value"
+        for r in runs
+        if r["too_good"]
+    ]
     if runs[0]["calls"] != 100:
         verdict = "NOT COMPLETE. Runs of the plan have 100 iterations. No scores are shown."
     else:

@@ -17,7 +17,7 @@ from pathlib import Path
 
 RUN = Path(__file__).resolve().parent
 sys.path.insert(0, os.environ["PC_KIT"])
-from settings import PROGRAM_SECONDS, SCORER_SECONDS, child_env
+from settings import MOST_SCORE, PROGRAM_SECONDS, SCORER_SECONDS, TOO_GOOD, child_env
 
 BOX = Path(os.environ["PC_BOX"])
 CALL = re.search(r"program\.(\w+)\(\)", (RUN / "scorer.py").read_text()).group(1)
@@ -83,6 +83,8 @@ def evaluate(program_path: str) -> dict:
     value = metrics.get("combined_score")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return failed("the score is not a finite number")
+    if value > MOST_SCORE:
+        return failed(TOO_GOOD)
     if "error" not in metrics:
         metrics["eval_time"] = result["seconds"]
     return metrics

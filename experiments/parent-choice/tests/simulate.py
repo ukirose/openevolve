@@ -56,4 +56,4 @@ def run(problem, arm, seed, inheritance, calls=100, stage="compare"):
 def made_up(problem, arm, seed, children, calls=100, stage="compare", exit=0, lost=0, started=0.0):
     """A run as analyse.read_run returns it"""
     return dict(problem=problem, arm=arm, seed=seed, children=children, calls=calls, stage=stage, exit=exit, lost=lost,
-                started=started, backend="fake", sent=calls, answered=calls)  # fmt: skip
+                started=started, backend="fake", sent=calls, answered=calls, too_good=0)  # fmt: skip

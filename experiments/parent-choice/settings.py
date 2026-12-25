@@ -14,6 +14,8 @@ PROGRAM_SECONDS = 30  # a program is killed after this time
 SCORER_SECONDS = 30  # the shipped scorer gets its own limit, because its work grows with the answer
 CREDITS_PER_RUN = 150  # 1 AI credit of awf is $0.01. The dearest possible run costs about $1.10
 STUDY_CALLS = 13000
+MOST_SCORE = 1.001  # 1.0 is the best known value of each problem. Above this a scorer was fooled, or it is a record
+TOO_GOOD = "better than the best known value, check by hand"
 
 ARMS = ("S", "W", "C")  # shipped, weighted parent rule, archive_size 15
 

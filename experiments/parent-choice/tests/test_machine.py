@@ -28,10 +28,11 @@ def fake(tmp_path):
 
 
 @pytest.fixture
-def evaluate(tmp_path, monkeypatch):
-    """evaluator.py of a run on kissing_number, with a box that stops programs after two seconds"""
+def evaluate(request, tmp_path, monkeypatch):
+    """evaluator.py of a run on kissing_number or the given problem, with a box that stops programs after two seconds"""
+    problem = getattr(request, "param", "kissing_number")
     shutil.copy(KIT / "evaluator.py", tmp_path)
-    shutil.copy(PROBLEMS / "kissing_number" / "evaluator.py", tmp_path / "scorer.py")
+    shutil.copy(PROBLEMS / problem / "evaluator.py", tmp_path / "scorer.py")
     monkeypatch.setenv("PC_KIT", str(KIT))
     monkeypatch.setenv("PC_BOX", str(tmp_path / "box"))
     serving = threading.Thread(target=box.serve, args=(tmp_path / "box", "plain", 2))
@@ -88,6 +89,18 @@ def test_misbehaving_program_scores_nothing_and_the_next_one_is_fine(evaluate, k
 def test_odd_answers_score_nothing(evaluate, body):
     metrics = evaluate(program(body))
     assert metrics["combined_score"] == 0 and metrics["error"] and not metrics["error"].startswith("RUNNER")
+
+
+HEXAGONS_IN_A_ROW = """def hexagon_packing_{n}():
+    return [[3.0 * i, 0.0, 0.0] for i in range({n})], [0.0, 0.0, 0.0], {side}
+"""
+
+
+@pytest.mark.parametrize("evaluate, n", [("hexagon_packing/11", 11), ("hexagon_packing/12", 12)], indirect=["evaluate"])
+def test_impossible_packing_that_the_scorer_accepts_scores_nothing(evaluate, n):
+    assert 0.09 < evaluate(HEXAGONS_IN_A_ROW.format(n=n, side=40.0))["combined_score"] < 0.1
+    metrics = evaluate(HEXAGONS_IN_A_ROW.format(n=n, side=1e-9))
+    assert metrics["combined_score"] == 0 and "check by hand" in metrics["error"]
 
 
 def test_code_that_is_no_python_scores_nothing(evaluate):

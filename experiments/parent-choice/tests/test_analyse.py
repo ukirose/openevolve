@@ -138,6 +138,13 @@ def test_confirm_tests_c_only_after_w():
     assert verdict(none).startswith("NO GAIN") and "C against S" not in analyse(none)
 
 
+def test_programs_above_the_best_known_value_are_listed():
+    runs = grid(range(1, 3), 0.4)
+    runs[0]["too_good"] = 2
+    listed = [line for line in analyse(runs).splitlines() if "check by hand" in line]
+    assert listed == ["- check by hand: heilbronn_triangle seed 1 arm S: 2 programs above the best known value"]
+
+
 def test_parent_rank_separates_the_arms():
     rank = {arm: np.mean([parent_rank(run("kissing_number", arm, s, 0.5)) for s in range(5)]) for arm in "SWC"}
     assert rank["S"] + 0.05 < min(rank["C"], rank["W"])
