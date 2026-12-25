@@ -144,15 +144,14 @@ jobs:
           ANTHROPIC_API_KEY="sk-ant-dummy-$(openssl rand -hex 16)"
           export ANTHROPIC_API_KEY
           bash "$KIT/block.sh"
-      - &summary
-        name: Table of the runs, without scores
+      - &stop-box
+        name: Stop the box and own the results # runs no file of the workspace, the sandbox could write to all of them
         if: ${{ !cancelled() }}
         env:
           NAME: ${{ matrix.block.name }}
         run: |
           touch run/box/stop
           sudo chown -R "$(id -u)" "run/results/$NAME"
-          python "$KIT/analyse.py" run/results | tee -a "$GITHUB_STEP_SUMMARY"
       - &results
         name: Keep the results
         if: ${{ !cancelled() }}
@@ -170,7 +169,7 @@ jobs:
     if: needs.plan.outputs.backend == 'anthropic' && github.run_attempt == '1' # a rerun of only this job skips the job plan
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    environment: anthropic # holds the secret or the names for identity federation. The job plan stops without a required reviewer and a branch rule
+    environment: anthropic # holds the key or the IDs for identity federation. The job plan stops without a required reviewer and a branch rule
     permissions:
       contents: read
       # id-token: write # needed only for identity federation, where no key is stored at all. See README.md
@@ -184,20 +183,34 @@ jobs:
       - *box
       - name: Run all arms side by side
         timeout-minutes: 335
-        env: # the only step that gets the key. awf hands it to its sidecar and not to the command
+        env: # awf hands the key to its sidecar and not to the command. Only the search for the key below gets it too
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          AWF_AUTH_TYPE: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID && 'github-oidc' || '' }}
-          AWF_AUTH_PROVIDER: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID && 'anthropic' || '' }}
-          AWF_AUTH_ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          AWF_AUTH_ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          AWF_AUTH_ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          AWF_AUTH_ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          AWF_AUTH_TYPE: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID && 'github-oidc' || '' }}
+          AWF_AUTH_PROVIDER: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID && 'anthropic' || '' }}
+          AWF_AUTH_ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          AWF_AUTH_ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          AWF_AUTH_ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          AWF_AUTH_ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
           IMAGES: ${{ steps.awf.outputs.image-tag }}
           NAME: ${{ matrix.block.name }}
           PROBLEM: ${{ matrix.block.problem }}
           SEED: ${{ matrix.block.seed }}
         run: bash "$KIT/block.sh"
-      - *summary
+      - *stop-box
+      - name: Take the key and the IDs out of the results # GitHub hides secrets in logs, not in artifacts
+        if: ${{ !cancelled() }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          trap '[ $? = 0 ] || sudo rm -rf run/results' EXIT # what was not searched to the end is not published
+          find run/results -type l -delete # the upload would follow them
+          find run/results -path '*/awf/*' -type f ! -name token-usage.jsonl -delete # awf logs whole headers
+          id='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+          find run/results -type f -exec perl -pi -e "s/((org|workspace)[\w-]*\W{1,8}(id\W{1,8})?)$id/\$1removed/gi; s/wrkspc_\w+/removed/g" {} +
+          [ -n "$ANTHROPIC_API_KEY" ] || exit 0 # identity federation, there is no key
+          found=0
+          printf %s "$ANTHROPIC_API_KEY" | grep -rqFf - run/results || found=$?
+          [ "$found" = 1 ] || { echo "The key may be in the results. They are deleted. Disable the key."; exit 1; }
       - *results
       - *troubles
 

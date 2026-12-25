@@ -14,6 +14,7 @@ fi
 out="$GITHUB_WORKSPACE/run/results/$NAME"
 python="${pythonLocation:?}/bin/python"
 env -u ANTHROPIC_API_KEY "$python" "$KIT/plan.py" awf "$out/awf"
-awf --config "$out/awf/awf.json" --image-tag "$IMAGES" --container-workdir "$GITHUB_WORKSPACE" -- \
+# exec, because bash would read on in this file after awf, and the sandbox can write to it
+exec awf --config "$out/awf/awf.json" --image-tag "$IMAGES" --container-workdir "$GITHUB_WORKSPACE" -- \
   /usr/bin/env "LD_LIBRARY_PATH=$pythonLocation/lib" "PC_BOX=$GITHUB_WORKSPACE/run/box" "PC_COMMIT=$GITHUB_SHA" \
   "$python" "$GITHUB_WORKSPACE/$KIT/run.py" "$PROBLEM" "$SEED" "$out"

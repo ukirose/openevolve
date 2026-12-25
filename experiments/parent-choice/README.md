@@ -54,7 +54,7 @@ Open the workflow run and scroll to the summary of the job `analyse`.
 - The bold line at the end is the verdict. Until a look is complete it says `NOT COMPLETE`, and no score is shown.
 - `NO GAIN SHOWN` does not mean that there is no gain. The table gives a 95 % interval of the gain for each problem. The interval takes one problem and one look on its own.
 
-The artifacts `block-*` hold every program, prompt, and reply. Do not open them between the looks.
+The artifacts `block-*` hold every program, prompt, and reply. Do not open them between the looks. They are public for 90 days. Before the upload, the job `claude` removes links, organization and workspace IDs, and all files of awf except `token-usage.jsonl`. It then searches the rest for the key as it is written. When it finds the key or cannot search, it deletes the results and fails.
 
 ### How large a gain must be to be found
 
@@ -94,7 +94,7 @@ Then choose one of two ways to give the model access.
   gh api repos/OWNER/openevolve/actions/oidc/customization/sub --jq .sub_claim_prefix
   ```
 
-  Store the four names as variables of the environment: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Remove the `#` before `id-token: write` in the workflow. Every step of the job can then ask GitHub for an identity token, not only the step that starts awf.
+  Store the four IDs as secrets of the environment, because GitHub does not hide variables in the public log: `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Remove the `#` before `id-token: write` in the workflow. Every step of the job can then ask GitHub for an identity token, not only the step that starts awf.
 
 Before the first counted run, start `scout` with one problem and `"calls": 3`. It shows whether the API accepts the calls, for at most four cents. Never name that workflow run in `earlier_runs`.
 
@@ -124,7 +124,7 @@ awf does not give us these things:
 - It counts only answered calls. `client.py` counts every request, below the repeats of OpenEvolve and of its SDK.
 - Its price is a list price that it knows. The bill is what the Console shows. The spend limit of the workspace is the last stop.
 - Its limits hold for one job. `calls_before` is the only guard over all jobs, and you type it.
-- The key is in the environment of the step and in a file of awf on the runner while awf runs. Other steps cannot read it, but a process with root on the runner could.
+- The key is in the environment of the step and in a file of awf on the runner while awf runs. Afterwards one more step gets it, to search the results for it. A process with root on the runner could read it.
 - It has no second user. It starts everything as the user of the runner, so the programs of the model run in the box outside.
 - It shares the kernel with the runner. A hole in the kernel breaks it.
 
