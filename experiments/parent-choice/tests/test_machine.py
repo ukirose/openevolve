@@ -211,6 +211,15 @@ def test_client_notes_whether_a_reply_has_text(tmp_path, monkeypatch, content, t
     assert json.loads((tmp_path / "calls.jsonl").read_text())["text"] is text
 
 
+def test_box_gives_every_filter_as_a_property_of_its_own():
+    from box import command
+
+    words = command("systemd", "box-1", "f", 30)
+    filters = [w for w in words if w.startswith("--property=SystemCallFilter=")]
+    assert filters == ["--property=SystemCallFilter=@system-service", "--property=SystemCallFilter=~@network-io"]
+    assert "--property=RestrictAddressFamilies=none" not in words  # systemd 255 refuses it
+
+
 def test_limit_is_a_tenth_above_the_iterations():
     assert call_limit(100) == 110 and call_limit(1) == 2
 

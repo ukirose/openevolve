@@ -48,7 +48,8 @@ os._exit(0)
 UNIT = {
     "DynamicUser": "yes",
     "PrivateNetwork": "yes",
-    "RestrictAddressFamilies": "none",
+    # No sockets at all. systemd-run 255 refuses the value "none" here, so the filter below takes the calls away as well
+    "RestrictAddressFamilies": "AF_UNIX",
     "ProtectHome": "yes",
     "ProtectSystem": "strict",
     "ProtectProc": "invisible",
@@ -62,7 +63,9 @@ UNIT = {
     "CapabilityBoundingSet": "",
     "RestrictNamespaces": "yes",
     "RestrictSUIDSGID": "yes",
-    "SystemCallFilter": "@system-service",
+    "SystemCallFilter": ["@system-service", "~@network-io"],
+    "SystemCallErrorNumber": "EPERM",
+    "SystemCallArchitectures": "native",
     "InaccessiblePaths": "-/run/docker.sock -/run/dbus -/mnt",
     "WorkingDirectory": "/tmp",
     "LimitFSIZE": str(MOST_BYTES),
@@ -82,9 +85,10 @@ def command(kind: str, name: str, call: str, seconds: float) -> list[str]:
     if kind == "plain":
         return python
     env = {k: v for k, v in child_env().items() if k not in ("HOME", "TMPDIR")}
+    properties = {**UNIT, "RuntimeMaxSec": str(seconds)}
     return (
         ["sudo", "-n", "systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={name}"]
-        + [f"--property={k}={v}" for k, v in {**UNIT, "RuntimeMaxSec": str(seconds)}.items()]
+        + [f"--property={k}={v}" for k, vs in properties.items() for v in ([vs] if isinstance(vs, str) else vs)]
         + [f"--setenv={k}={v}" for k, v in env.items()]
         + ["--"]
         + python
