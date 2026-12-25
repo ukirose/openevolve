@@ -219,6 +219,15 @@ def p_value(samples: list[tuple[list, list]]) -> float:
     return min(1.0, float(distribution[seen:].sum()))
 
 
+def interval(low: list, high: list) -> tuple[float, float]:
+    """95 % interval for the shift from the first sample to the second: the shifts that the rank test does not refute"""
+    shifts = sorted(b - a for a in low for b in high)
+    n = len(high)
+    sums = _rank_sums(tuple(range(2, 2 * (len(low) + n) + 1, 2)), n)
+    cut = int((np.cumsum(sums[n * (n + 1) :: 2]) <= 0.025).sum())
+    return (shifts[cut - 1], shifts[-cut]) if cut else (-math.inf, math.inf)
+
+
 def samples(settled: dict, problems, seeds, arm: str) -> dict:
     out = {}
     for problem in problems:
@@ -240,13 +249,15 @@ def is_complete(settled: dict, problems, seeds, arms) -> bool:
 
 
 def show(data: dict, arm: str, settled: dict, seeds, out: list) -> None:
-    out += [f"| Problem | runs | S median (range) | {arm} median (range) | gain |", "|-|-|-|-|-|"]
+    out += [f"| Problem | runs | S median (range) | {arm} median (range) | gain | 95 % interval |", "|-|-|-|-|-|-|"]
     for problem, (a, b) in data.items():
         if not a:
-            out.append(f"| {problem} | 0 | | | |")
+            out.append(f"| {problem} | 0 | | | | |")
             continue
         text = [f"{st.median(x):.4f} ({min(x):.4f} to {max(x):.4f})" for x in (a, b)]
-        out.append(f"| {problem} | {len(a)}+{len(b)} | {text[0]} | {text[1]} | {st.median(b) - st.median(a):+.4f} |")
+        least, most = interval(a, b)
+        text += [f"{st.median(b) - st.median(a):+.4f}", f"{least:+.4f} to {most:+.4f}"]
+        out.append(f"| {problem} | {len(a)}+{len(b)} | " + " | ".join(text) + " |")
     out += ["", "Reported only:", "", "| Arm | five best | best at 25 | at 50 | at 75 | parent rank |", "|-|-|-|-|-|-|"]
     for name in ("S", arm):
         runs = [settled[p, s][name] for p in data for s in seeds if settled[p, s]]
@@ -297,14 +308,17 @@ def compare(settled: dict, out: list) -> str:
             return "WIN. W finds better programs than S. Go on to stage confirm."
         if number < len(LOOKS) and p > STOP_ABOVE:
             break
-    return "NO GAIN. The idea is dropped."
+    return "NO GAIN SHOWN. A gain inside the intervals of the last look is not ruled out."
 
 
 def confirm(settled: dict, out: list) -> str:
     seeds = STAGES["confirm"][2]
     if not is_complete(settled, KEPT_ASIDE, seeds, "SWC"):
         return "NOT COMPLETE. No scores are shown."
-    for arm, fails in (("W", "NO GAIN. W does not hold, the idea is dropped."), ("C", "W HOLDS, C does not.")):
+    for arm, fails in (
+        ("W", "NO GAIN SHOWN. W does not hold. A gain inside the intervals is not ruled out."),
+        ("C", "W HOLDS. NO GAIN SHOWN for C."),
+    ):
         data = samples(settled, KEPT_ASIDE, seeds, arm)
         p = p_value(list(data.values()))
         out += ["", f"### {arm} against S", ""]

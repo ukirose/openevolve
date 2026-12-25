@@ -47,6 +47,36 @@ def test_clear_loss_stops_at_the_first_look():
     assert verdict(grid(range(1, 6), -0.4)).startswith("NO GAIN")
 
 
+def test_a_missed_gain_is_reported_with_its_interval():
+    """The gain is real, but it is too small for this study"""
+    text = analyse(grid(range(1, 11), 0.05))
+    assert text.endswith("**NO GAIN SHOWN. A gain inside the intervals of the last look is not ruled out.**")
+    rows = [
+        line.split(" | ")
+        for line in text.split("### Look 2")[1].splitlines()
+        if line.startswith("| h") or line.startswith("| k")
+    ]
+    assert len(rows) == 3
+    for row in rows:
+        least, most = map(float, row[-1].strip(" |").split(" to "))
+        assert least < 0.05 < most and least <= float(row[-2]) <= most
+
+
+@pytest.mark.parametrize("n, critical", [(5, 2), (10, 23)])  # two-sided 5 % values of Mann and Whitney
+def test_interval_follows_the_published_table(n, critical):
+    from analyse import interval
+
+    low, high = [i / 7 for i in range(n)], [i * i / 3 for i in range(n)]
+    shifts = sorted(b - a for a in low for b in high)
+    assert interval(low, high) == (shifts[critical], shifts[-critical - 1])
+
+
+def test_interval_of_too_few_runs_is_open():
+    from analyse import interval
+
+    assert interval([1, 2, 3], [4, 5, 6]) == (-math.inf, math.inf)
+
+
 def test_a_gain_below_a_hundredth_does_not_win():
     assert verdict(grid(range(1, 11), 0.005, spread=0.0001)).startswith("NO GAIN")
 

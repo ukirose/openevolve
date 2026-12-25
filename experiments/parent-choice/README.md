@@ -44,8 +44,22 @@ Open the workflow run and scroll to the summary of the job `analyse`.
 - A run is invalid when more than 3 iterations are lost to the API or the runner. Lost are API errors, replies that the API filtered (`content_filter`), replies without text, timeouts of an iteration, dead workers, and programs that the box could not run. A reply that was cut off at `max_tokens`, a bad diff, and a bad program are results.
 - `awf saw` is the count of the firewall. `(!)` marks a difference from our own count. A higher count of the firewall means that a paid answer arrived too late.
 - The bold line at the end is the verdict. Until a look is complete it says `NOT COMPLETE`, and no score is shown.
+- `NO GAIN SHOWN` does not mean that there is no gain. The table gives a 95 % interval of the gain for each problem. The interval takes one problem and one look on its own.
 
 The artifacts `block-*` hold every program, prompt, and reply. Do not open them between the looks.
+
+### How large a gain must be to be found
+
+The study misses most gains of a likely size. The table comes from 800 simulated studies per row with normal scores, in which C has 0.8 of the gain of W. A spread is the standard deviation of the best score between runs.
+
+| Gain of W in spreads | `compare` finds W | `compare` and `confirm` find W | both find C |
+|-|-|-|-|
+| 0.5 | 53 % | 22 % | 11 % |
+| 0.66 | 73 % | 42 % | 23 % |
+| 0.75 | 83 % | 57 % | 35 % |
+| 1 | 97 % | 86 % | 64 % |
+
+With an inheritance of about 0.35, where the scout says `GO ON`, the simulated gain of W was 0.57 to 0.66 spreads.
 
 ## The key
 
