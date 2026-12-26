@@ -1,8 +1,8 @@
 """
 Evaluation in a process that can be stopped from outside (evaluator.isolation: process)
 
-A crash or an endless loop then ends one evaluation, not the run. This is no sandbox: a program
-still has the files, the network and the environment of the user.
+A crash, an endless loop or too much memory then ends one evaluation, not the run. This is no
+sandbox: a program still has the files, the network and the environment of the user.
 """
 
 import asyncio
@@ -43,18 +43,20 @@ STAGES = ("evaluate", "evaluate_stage1", "evaluate_stage2", "evaluate_stage3")
 
 # Seconds that ended processes get to clean up after SIGTERM, before SIGKILL
 TERM_GRACE = 5.0
-# Seconds between two looks at the exit code of a running evaluation
+# Seconds between two looks at a running evaluation
 LOOK_INTERVAL = 0.1
 
 
 class _Process(NamedTuple):
     parent: int
     group: int
+    memory_kb: int
 
 
 def _processes(pids: Optional[Iterable[int]] = None) -> Dict[int, _Process]:
     """The given processes, or all of this machine, without those that have ended."""
     if sys.platform.startswith("linux"):
+        page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
         found = {}
         for pid in pids if pids is not None else filter(str.isdigit, os.listdir("/proc")):
             try:
@@ -64,14 +66,16 @@ def _processes(pids: Optional[Iterable[int]] = None) -> Dict[int, _Process]:
             except (FileNotFoundError, ProcessLookupError):
                 continue
             if fields[0] not in b"ZX":
-                found[int(pid)] = _Process(int(fields[1]), int(fields[2]))
+                found[int(pid)] = _Process(
+                    int(fields[1]), int(fields[2]), int(fields[21]) * page_kb
+                )
         return found
 
     selection = ["-A"] if pids is None else ["-p", ",".join(map(str, pids))]
-    command = ["ps", *selection, "-o", "pid=,ppid=,pgid=,state="]
+    command = ["ps", *selection, "-o", "pid=,ppid=,pgid=,rss=,state="]
     output = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     rows = [line.split() for line in output.stdout.splitlines()]
-    return {int(row[0]): _Process(*map(int, row[1:3])) for row in rows if row[3][0] != "Z"}
+    return {int(row[0]): _Process(*map(int, row[1:4])) for row in rows if row[4][0] != "Z"}
 
 
 def _tree(roots: Iterable[int]) -> Dict[int, _Process]:
@@ -259,9 +263,11 @@ def _stop(process: Any, connection: Any, idle: threading.Event) -> None:
 class _EvaluationProcess:
     """One process, which evaluates one program after another"""
 
-    def __init__(self, start: bytes, generation: int):
+    def __init__(self, start: bytes, memory_limit_mb: Optional[int], generation: int):
         self.generation = generation
         self.used = False
+        self._memory_limit_mb = memory_limit_mb
+        self._members: Dict[int, _Process] = {}
         context = mp.get_context("spawn")
         self._connection, theirs = context.Pipe()
         self.handle = context.Process(
@@ -284,8 +290,9 @@ class _EvaluationProcess:
         return self.receive(timeout)
 
     def receive(self, timeout: Optional[float] = None) -> Tuple:
-        """Wait for a complete reply. Raises if the time or the process ends first."""
+        """Wait for a complete reply. Raises if the time, the process or its memory ends first."""
         deadline = math.inf if timeout is None else time.monotonic() + timeout
+        looks = 0
         while True:
             wait = min(LOOK_INTERVAL, deadline - time.monotonic())
             if wait <= 0:
@@ -302,6 +309,9 @@ class _EvaluationProcess:
                 raise EvaluationProcessError("The evaluator was closed", "closed")
             if ended:
                 raise self._crash()
+            if self._memory_limit_mb is not None:
+                self._check_memory(find_new=looks % 10 == 0)
+                looks += 1
 
     def _crash(self) -> EvaluationProcessError:
         """End what the ended process has left behind and describe how it ended."""
@@ -311,6 +321,19 @@ class _EvaluationProcess:
         with suppress(TypeError, ValueError):  # not a signal, or one without a name
             reason = signal.Signals(-code).name
         return EvaluationProcessError(f"The evaluation process ended with {reason}", "crash")
+
+    def _check_memory(self, find_new: bool) -> None:
+        """Compare the resident memory of the process and its descendants with the limit."""
+        try:
+            self._members = _tree([self.handle.pid]) if find_new else _processes(self._members)
+        except OSError:
+            return
+        used = sum(process.memory_kb for process in self._members.values()) / 1024
+        if used > self._memory_limit_mb:
+            raise EvaluationProcessError(
+                f"The evaluation used {used:.0f} MB, memory_limit_mb is {self._memory_limit_mb}",
+                "memory_limit",
+            )
 
 
 class EvaluationProcesses:
@@ -353,9 +376,9 @@ class EvaluationProcesses:
         try:
             return self._run(process, stage, program_path, self._config.timeout)
         except EvaluationProcessError as e:
-            # A thread that earlier programs left behind can end a used process.
+            # Memory or a thread that earlier programs left behind can end a used process.
             # Only the end of a fresh one counts against the program.
-            if not used or e.error_type != "crash":
+            if not used or e.error_type not in ("crash", "memory_limit"):
                 raise
             error = e
         logger.info(f"{error}. Evaluating the program again in a fresh process")
@@ -387,7 +410,9 @@ class EvaluationProcesses:
 
     def _start(self) -> Tuple[_EvaluationProcess, List[str]]:
         with self._lock:
-            process = _EvaluationProcess(self._start_arguments, self._generation)
+            process = _EvaluationProcess(
+                self._start_arguments, self._config.memory_limit_mb, self._generation
+            )
             self._running.add(process)
         try:
             return process, _result(process.receive())

@@ -161,7 +161,7 @@ class EvaluationProcessError(RuntimeError):
     """
     An evaluation with evaluator.isolation 'process' failed
 
-    error_type is the name of the exception that evaluate() raised, or "crash",
+    error_type is the name of the exception that evaluate() raised, or "crash", "memory_limit",
     "unsupported_result" or "closed". Only what evaluate() raised is worth a retry.
     """
 

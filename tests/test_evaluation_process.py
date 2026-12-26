@@ -400,11 +400,46 @@ if __name__ == "__main__":
         self.assertFalse((self.directory / "scratch").exists())
 
 
+class TestMemoryLimit(ProcessTestCase):
+    def test_a_program_over_the_limit_fails(self):
+        evaluator = self.evaluator(memory_limit_mb=500, max_retries=1)
+        in_child = "kept = bytearray(b'x') * (600 << 20); time.sleep(60)"
+        for program in (
+            "kept = np.ones(600 << 17)\ntime.sleep(60)",
+            "time.sleep(0.5)\n" + self.start_child(in_child) + "time.sleep(60)",
+        ):
+            with self.subTest(program):
+                metrics, artifacts = self.evaluate(evaluator, program)
+                outcome = (metrics, artifacts["error_type"], artifacts["attempt"])
+                self.assertEqual(outcome, (FAILED, "memory_limit", 1))
+                self.assertRegex(artifacts["stderr"], r"used \d+ MB, memory_limit_mb is 500")
+        self.assertTrue(is_gone(self.child_pids()[-1]))
+        self.assertEqual(self.evaluate(evaluator, GOOD)[0]["combined_score"], 0.5)
+
+    def test_memory_of_earlier_programs_does_not_count(self):
+        evaluator = self.evaluator(memory_limit_mb=700)
+        program = "KEPT.append(np.ones(250 << 17))\ntime.sleep(1)"
+        results = [self.evaluate(evaluator, program)[0] for _ in range(3)]
+        self.assertEqual([r.get("combined_score") for r in results], [1.0] * 3)
+        self.assertEqual(len({r["pid"] for r in results}), 2)
+
+    def test_a_failed_look_does_not_fail_the_program(self):
+        evaluator = self.evaluator(memory_limit_mb=500)
+        with patch("openevolve.evaluation_process._processes", side_effect=BlockingIOError):
+            metrics, _ = self.evaluate(evaluator, "time.sleep(0.5)")
+        self.assertEqual(metrics["combined_score"], 1.0)
+
+
 class TestSettings(unittest.TestCase):
     def test_refused_values(self):
         for value in ("Process", "container", None, True):
             with self.subTest(value), self.assertRaisesRegex(ValueError, "isolation"):
                 EvaluatorConfig(isolation=value)
+        for value in (0, -1, True, 1.5, "500", math.nan):
+            with self.subTest(value):
+                EvaluatorConfig(memory_limit_mb=value)
+                with self.assertRaisesRegex(ValueError, "memory_limit_mb"):
+                    EvaluatorConfig(isolation="process", memory_limit_mb=value)
 
 
 class TestRun(ProcessTestCase):
@@ -440,10 +475,11 @@ class TestRun(ProcessTestCase):
         return engine, sorted(added, key=lambda program: program.iteration_found)
 
     def test_run_goes_on_after_every_kind_of_failure(self):
-        programs = ["os.abort()", HOLDS_THE_GIL, "sys.exit(0)", "pass", GOOD + "  # 2"]
-        engine, added = self.run_programs(programs, timeout=3)
-        self.assertEqual([p.metrics for p in added[1:4]], [FAILED, TIMED_OUT, FAILED])
-        self.assertEqual([p.metrics["combined_score"] for p in added[4:]], [1.0, 0.5])
+        memory = "kept = np.ones(900 << 17)\ntime.sleep(60)"
+        programs = ["os.abort()", HOLDS_THE_GIL, "sys.exit(0)", memory, "pass", GOOD + "  # 2"]
+        engine, added = self.run_programs(programs, timeout=3, memory_limit_mb=700)
+        self.assertEqual([p.metrics for p in added[1:5]], [FAILED, TIMED_OUT, FAILED, FAILED])
+        self.assertEqual([p.metrics["combined_score"] for p in added[5:]], [1.0, 0.5])
         prompt = PromptSampler(PromptConfig()).build_prompt(
             current_program=added[1].code,
             program_metrics=added[1].metrics,
@@ -473,6 +509,14 @@ class TestRun(ProcessTestCase):
         self.assertLess(time.monotonic() - start, 30)
         self.assertEqual([is_gone(pid) for pid in self.child_pids()], [True, True])
         self.assertIsNone(other.poll(), "a process in the group of the controller was stopped")
+
+    def test_unused_memory_limit_is_named(self):
+        with self.assertLogs("openevolve.controller", "WARNING") as logs:
+            self.engine(memory_limit_mb=500)
+        self.assertIn("memory_limit_mb", "".join(logs.output))
+        with self.assertNoLogs("openevolve.controller", "WARNING"):
+            for options in ({}, {"memory_limit_mb": 500, "isolation": "process"}):
+                self.addCleanup(self.engine(**options).evaluator.close)
 
 
 if __name__ == "__main__":
