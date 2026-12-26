@@ -2,7 +2,7 @@
 
 With isolation "process" every run has to pass, and the script ends with 1 when one does not.
 """
-import glob, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
+import glob, json, os, random, re, shutil, signal, socket, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GROW = "k = []\n    for i in range(30): k.append(bytearray(b'x') * (100 << 20)); time.sleep(0.1)\n    return dict(combined_score=1.0)"
@@ -82,19 +82,23 @@ def run(tree, isolation, case):
     log = open(f"{folder}/log", "wb")
     begin = time.time()
     p = subprocess.Popen(
-        [sys.executable, "-m", "openevolve.cli", f"{HERE}/initial_program.py", f"{HERE}/evaluator.py",
+        [sys.executable, "-X", "faulthandler", "-m", "openevolve.cli", f"{HERE}/initial_program.py", f"{HERE}/evaluator.py",
          "--config", f"{folder}/c.yaml", "--output", f"{folder}/o", "--api-base", f"http://127.0.0.1:{port}/v1"],
         env=env, cwd=folder, stdout=log, stderr=log, start_new_session=True,
     )
     if stop:
-        time.sleep(6)
+        while "Iteration 1: Program" not in open(f"{folder}/log", errors="replace").read() and time.time() - begin < 30:
+            time.sleep(0.05)
+        time.sleep(random.random() * 2)
         if p.poll() is None:
             os.kill(p.pid, stop)
         stopped = time.time()
     try:
-        code = p.wait(25 if stop else 60)
+        code = p.wait(20 if stop else 60)
     except subprocess.TimeoutExpired:
         code = "STILL RUNNING"
+        os.kill(p.pid, signal.SIGABRT)  # faulthandler then writes where every thread stands
+        time.sleep(1)
     took = time.time() - (stopped if stop else begin)
     time.sleep(2)
     left = ours(mark)
@@ -125,8 +129,9 @@ def run(tree, isolation, case):
         f"reason in a prompt {told if name in REASON else '-'}, blocked in the signal handler {blocked if stop else '-'}, timeouts {text.count("Evaluation timed out")}, left {len(left)}",
         flush=True,
     )
-    if not good and process:
-        print("\n".join(text.splitlines()[-25:]), flush=True)
+    if not good:
+        at = text.find("Fatal Python error")
+        print(text[at:at + 6000] if at >= 0 else "\n".join(text.splitlines()[-25:]), flush=True)
     shutil.rmtree(folder, ignore_errors=True)
     return good
 

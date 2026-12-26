@@ -5,30 +5,23 @@ on:
 permissions:
   contents: read
 jobs:
-  cost:
-    name: cost (Python ${{ matrix.python }})
+  stop:
+    name: ${{ matrix.version }} ${{ matrix.python }} part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python: ['3.10', '3.13']
+        version: [main, branch]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
       - uses: actions/setup-python@v5
         with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
       - run: pip install -q -e .
-      - name: what a crash costs on this machine
+      - run: git worktree add -q ../main 79998ef3
+      - name: 60 stops
         run: |
-          cat /proc/sys/kernel/core_pattern; ulimit -c
-          for i in 1 2 3; do python -c "
-          import subprocess, sys, time
-          t = time.time(); subprocess.run([sys.executable, '-c', 'import numpy, os; os.abort()'], stderr=-3)
-          print(f'numpy and abort {time.time() - t:.2f} s')
-          t = time.time(); subprocess.run([sys.executable, '-c', 'import numpy, os; os.kill(os.getpid(), 9)'])
-          print(f'numpy and SIGKILL {time.time() - t:.2f} s')"; done
-      - run: python linux-cases/run.py . process 15 abort
-      - run: python linux-cases/watch.py
-        if: always()
-      - run: python linux-cases/cost.py
-        if: always()
+          if [ "${{ matrix.version }}" = main ]; then python linux-cases/run.py ../main none 60 sigterm; else python linux-cases/run.py . process 60 sigterm; fi
