@@ -92,9 +92,9 @@ def run(tree, isolation, case):
             os.kill(p.pid, stop)
         stopped = time.time()
     try:
-        code = p.wait(60)
+        code = p.wait(25 if stop else 60)
     except subprocess.TimeoutExpired:
-        code = "still running after 60 s"
+        code = "STILL RUNNING"
     took = time.time() - (stopped if stop else begin)
     time.sleep(2)
     left = ours(mark)
@@ -107,22 +107,22 @@ def run(tree, isolation, case):
     server.wait()
     text = open(f"{folder}/log", errors="replace").read()
     evaluated = len(set(re.findall(r"Iteration (\d+): Program", text)))
-    failed = 0
-    checkpoints = sorted(glob.glob(f"{folder}/o/checkpoints/checkpoint_*"), key=lambda c: int(c.rsplit("_", 1)[1]))
-    if checkpoints:
-        for path in glob.glob(checkpoints[-1] + "/programs/*.json"):
-            program = json.load(open(path))
-            if program["code"].startswith(PROGRAMS[name].splitlines()[0]) and "error" in program["metrics"]:
-                failed += 1
+    # Every evaluated program has one "Metrics" line. A checkpoint would miss the programs after it.
+    failed = len(re.findall(r"INFO - Metrics: error=0\.0000", text))
+    # Did a later prompt build on a bad program, and did it name the reason?
+    bad_ids = re.findall(r"Iteration \d+: Program (\S+) .*\n.*INFO - Metrics: error=0\.0000", text)
+    parents = [i for i in bad_ids if f"(parent: {i})" in text]
     prompts = open(f"{folder}/prompts", errors="replace").read()
     told = REASON.get(name, "") in prompts
+    blocked = "Graceful shutdown requested" in text and "canceling remaining" not in text
     if stop:
-        good = code != "still running after 60 s" and took < 15 and not left
+        good = code != "STILL RUNNING" and took < 15 and not left
     else:
-        good = code == 0 and evaluated == iters and not left and (name == "good" or failed == 2)
+        good = code == 0 and evaluated == iters and not left and (name == "good" or failed == 2) and (told or not parents or name not in REASON)
     print(
         f"{'ok  ' if good else 'FAIL'} {case:14} exit {code} in {took:.1f} s, evaluated {evaluated} of {iters}, "
-        f"bad programs with an error {failed}, reason in a later prompt {told if name in REASON else '-'}, left {left}",
+        f"bad programs with an error {failed}, bad programs that became a parent {len(parents)}, "
+        f"reason in a prompt {told if name in REASON else '-'}, blocked in the signal handler {blocked if stop else '-'}, left {len(left)}",
         flush=True,
     )
     if not good and process:

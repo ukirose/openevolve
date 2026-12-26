@@ -13,27 +13,23 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.10', '3.13']
-        part: [crash, hang, memory, stop, main]
+        part: [branch-sigterm, branch-sigint, main-sigterm, main-sigint, branch-reason]
         include:
-          - {part: crash, cases: sigkill abort sysexit good}
-          - {part: hang, cases: loop gil child one_task_gil}
-          - {part: memory, cases: memory memory_child}
-          - {part: stop, cases: sigint sigterm one_task_good}
-          - {part: main, cases: abort sigkill sysexit gil}
+          - {part: branch-sigterm, cases: sigterm, tree: ., isolation: process, repeats: 25}
+          - {part: branch-sigint, cases: sigint, tree: ., isolation: process, repeats: 25}
+          - {part: main-sigterm, cases: sigterm, tree: ../main, isolation: none, repeats: 25}
+          - {part: main-sigint, cases: sigint, tree: ../main, isolation: none, repeats: 25}
+          - {part: branch-reason, cases: one_task_gil abort memory memory_child, tree: ., isolation: process, repeats: 5}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - uses: actions/setup-python@v5
         with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
       - run: pip install -q -e .
-      - name: branch
-        if: matrix.part != 'main'
-        run: python linux-cases/run.py . process 5 ${{ matrix.cases }}
-      - name: main, for comparison
-        if: matrix.part == 'main'
+      - run: git worktree add -q ../main 79998ef3
+      - run: python linux-cases/run.py ${{ matrix.tree }} ${{ matrix.isolation }} ${{ matrix.repeats }} ${{ matrix.cases }}
+      - name: the event alone
+        if: always()
         run: |
-          git worktree add -q ../main 79998ef3
-          python linux-cases/run.py ../main none 5 ${{ matrix.cases }}
-      - name: cost of a call
-        if: matrix.part == 'stop'
-        run: python linux-cases/cost.py
+          python linux-cases/event.py mp || true
+          python linux-cases/event.py threading
