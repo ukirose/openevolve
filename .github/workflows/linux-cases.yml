@@ -5,31 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
-  cases:
-    name: ${{ matrix.part }} (Python ${{ matrix.python }})
+  cost:
+    name: cost (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python: ['3.10', '3.13']
-        part: [branch-sigterm, branch-sigint, main-sigterm, main-sigint, branch-reason]
-        include:
-          - {part: branch-sigterm, cases: sigterm, tree: ., isolation: process, repeats: 25}
-          - {part: branch-sigint, cases: sigint, tree: ., isolation: process, repeats: 25}
-          - {part: main-sigterm, cases: sigterm, tree: ../main, isolation: none, repeats: 25}
-          - {part: main-sigint, cases: sigint, tree: ../main, isolation: none, repeats: 25}
-          - {part: branch-reason, cases: one_task_gil abort memory memory_child, tree: ., isolation: process, repeats: 5}
     steps:
       - uses: actions/checkout@v4
-        with: {fetch-depth: 0}
       - uses: actions/setup-python@v5
         with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
       - run: pip install -q -e .
-      - run: git worktree add -q ../main 79998ef3
-      - run: python linux-cases/run.py ${{ matrix.tree }} ${{ matrix.isolation }} ${{ matrix.repeats }} ${{ matrix.cases }}
-      - name: the event alone
-        if: always()
-        run: |
-          python linux-cases/event.py mp || true
-          python linux-cases/event.py threading
+      - run: python linux-cases/watch.py
+      - run: python linux-cases/cost.py
