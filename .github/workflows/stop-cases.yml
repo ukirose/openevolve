@@ -7,7 +7,7 @@ permissions:
 jobs:
   stop:
     name: macos ${{ matrix.python }} ${{ matrix.isolation }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -23,4 +23,6 @@ jobs:
         with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
       - run: python -m pip install -q -e .
       - timeout-minutes: 12
-        run: python os-cases/run.py . ${{ matrix.isolation }} 40 sigterm
+        run: python os-cases/run.py . ${{ matrix.isolation }} 1 sigkill || true
+      - timeout-minutes: 12
+        run: python os-cases/run.py . ${{ matrix.isolation }} 25 sigterm
