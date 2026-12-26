@@ -558,7 +558,7 @@ class EvaluatorConfig:
 
     # "none": evaluate() runs in a thread of the worker, which cannot be stopped. "process": it
     # runs in a process that a crash, a timeout or too much memory ends without the worker. No
-    # sandbox: programs still have your files, network and API keys. Not on Windows.
+    # sandbox: programs still have your files, network and API keys.
     isolation: str = "none"
 
     def __post_init__(self):

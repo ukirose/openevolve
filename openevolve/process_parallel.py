@@ -12,6 +12,7 @@ import signal
 import time
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextlib import suppress
 from dataclasses import asdict, dataclass, fields
 from numbers import Integral
 from pathlib import Path
@@ -820,9 +821,16 @@ def _terminate_process_pool(executor: ProcessPoolExecutor, with_children: bool =
     terminate_workers = getattr(executor, "terminate_workers", None)
 
     if with_children:
+        import psutil
+
         from openevolve.evaluation_process import end_processes
 
-        end_processes(*(process.pid for process in processes if process.is_alive()))
+        workers = []
+        for process in processes:
+            with suppress(psutil.NoSuchProcess):
+                if process.is_alive():
+                    workers.append(psutil.Process(process.pid))
+        end_processes(*workers)
 
     if callable(terminate_workers):
         terminate_workers()

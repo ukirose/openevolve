@@ -166,7 +166,7 @@ evaluator:
   # "none" runs evaluate() in a thread of the worker, which cannot be stopped. "process" runs it
   # in a process of its own, so a crash, a timeout or too much memory does not hit the worker.
   # This is not a sandbox: programs still have your files, network and API keys.
-  isolation: "none"                   # Options: "none", "process" (not on Windows)
+  isolation: "none"                   # Options: "none", "process"
   memory_limit_mb: null               # For an evaluation and its children, only with "process"
   # Note: cpu_limit is not yet implemented
 

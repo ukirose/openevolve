@@ -17,15 +17,16 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
+import psutil
 
 os.environ.setdefault("OPENAI_API_KEY", "test")
 
 from openevolve.config import Config, EvaluatorConfig, LLMModelConfig, PromptConfig
 from openevolve.controller import OpenEvolve
-from openevolve.evaluation_process import _PlainUnpickler
+from openevolve.evaluation_process import _PlainUnpickler, _tree
 from openevolve.evaluator import Evaluator
 from openevolve.prompt.sampler import PromptSampler
 
@@ -75,18 +76,20 @@ FAILED = {"error": 0.0}
 TIMED_OUT = {"error": 0.0, "timeout": True}
 
 
+WINDOWS = sys.platform == "win32"
+ABORTED = "exit code" if WINDOWS else "SIGABRT"
+needs_posix = unittest.skipIf(WINDOWS, "Windows has no fork, no process groups and no SIGTERM")
+
+
 def is_gone(pid, seconds=5.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not psutil.pid_exists(pid):
             return True
         time.sleep(0.02)
     return False
 
 
-@unittest.skipIf(sys.platform == "win32", "isolation: process is refused on Windows")
 class ProcessTestCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -193,7 +196,8 @@ class TestFailures(ProcessTestCase):
             "sys.exit(3)": "SystemExit(3)",
             "raise KeyboardInterrupt": "KeyboardInterrupt",
         }.items():
-            with self.subTest(program):
+            # Without the pause before a retry
+            with self.subTest(program), patch("asyncio.sleep", AsyncMock()):
                 metrics, artifacts = self.evaluate(evaluator, program)
                 self.assertEqual(metrics, FAILED)
                 self.assertIn(reason, artifacts["stderr"])
@@ -204,11 +208,10 @@ class TestFailures(ProcessTestCase):
 
     def test_a_crash_fails_only_its_program(self):
         evaluator = self.evaluator(max_retries=1)
-        for program, reason in {
-            "os.abort()": "SIGABRT",
-            "os._exit(0)": "exit code 0",
-            "os.fork() or time.sleep(30)\nos.abort()": "SIGABRT",
-        }.items():
+        programs = {"os.abort()": ABORTED, "os._exit(0)": "exit code 0"}
+        if not WINDOWS:
+            programs["os.fork() or time.sleep(30)\nos.abort()"] = ABORTED
+        for program, reason in programs.items():
             with self.subTest(program):
                 metrics, artifacts = self.evaluate(evaluator, program)
                 self.assertEqual(metrics, FAILED)
@@ -232,11 +235,13 @@ class TestFailures(ProcessTestCase):
     def test_an_earlier_program_does_not_fail_the_next_one(self):
         evaluator = self.evaluator()
         alarm = "signal.signal(signal.SIGALRM, lambda *_: 1 / 0)\nsignal.alarm(1)"
-        for program, pause, same_process in (
-            (alarm, 0, True),
+        programs = [
             ("threading.Timer(0.5, os._exit, (7,)).start()", 0, False),
             ("threading.Timer(0.2, os._exit, (7,)).start()", 0.7, False),
-        ):
+        ]
+        if not WINDOWS:
+            programs.append((alarm, 0, True))
+        for program, pause, same_process in programs:
             with self.subTest(program):
                 pid = self.evaluate(evaluator, program)[0]["pid"]
                 time.sleep(pause)
@@ -251,6 +256,7 @@ class TestFailures(ProcessTestCase):
         metrics, artifacts = self.evaluate(evaluator, "time.sleep(2)\nKEPT and os.abort()")
         self.assertEqual((metrics, artifacts.get("error_type")), (FAILED, "crash"))
 
+    @needs_posix
     def test_a_forked_child_does_not_answer(self):
         evaluator = self.evaluator()
         self.evaluate(evaluator, "os.fork()")
@@ -277,7 +283,7 @@ class TestFailures(ProcessTestCase):
         self.assertEqual(artifacts["error_type"], "crash")
         metrics, artifacts = self.evaluate(evaluator, "os.abort()")
         self.assertEqual((metrics["stage2_passed"], metrics["error"]), (0.0, 0.0))
-        self.assertIn("SIGABRT", artifacts["stage2_stderr"])
+        self.assertIn(ABORTED, artifacts["stage2_stderr"])
         with self.assertLogs("openevolve.evaluator", "WARNING") as logs:
             self.evaluator(cascade_evaluation=True)
         self.assertIn("evaluate_stage1", logs.output[0])
@@ -285,13 +291,11 @@ class TestFailures(ProcessTestCase):
     def test_evaluator_that_does_not_load(self):
         for source, options, reason in (
             ("x = 1", {}, "does not contain an 'evaluate' function"),
-            ("import os; os.abort()", {}, "SIGABRT"),
+            ("import os; os.abort()", {}, ABORTED),
             ("def evaluate(path): return {}", {"evaluator_args": {"z": 1}}, "'z'"),
         ):
             with self.subTest(source), self.assertRaisesRegex(RuntimeError, reason):
                 self.evaluator(source, **options)
-        with patch("sys.platform", "win32"), self.assertRaisesRegex(ValueError, "Windows"):
-            self.evaluator()
 
 
 class TestLifetime(ProcessTestCase):
@@ -303,6 +307,7 @@ class TestLifetime(ProcessTestCase):
                 self.evaluate(self.evaluator(timeout=2), program)
         self.assertEqual([is_gone(pid) for pid in self.child_pids()], [True] * 3)
 
+    @needs_posix
     def test_children_may_clean_up(self):
         for own_session, end in ((True, "time.sleep(60)"), (False, "time.sleep(1)\nos.abort()")):
             with self.subTest(end):
@@ -310,14 +315,32 @@ class TestLifetime(ProcessTestCase):
                 self.assertTrue(is_gone(self.child_pids()[-1]))
                 self.assertFalse((self.directory / "scratch").exists())
 
-    def test_group_ends_when_processes_cannot_be_listed(self):
-        evaluator = self.evaluator(timeout=2)
-        pid = self.evaluate(evaluator, GOOD)[0]["pid"]
-        program = self.start_child(own_session=False) + "time.sleep(60)"
-        with patch("openevolve.evaluation_process._processes", side_effect=BlockingIOError):
-            metrics, _ = self.evaluate(evaluator, program)
-        self.assertEqual(metrics, TIMED_OUT)
-        self.assertTrue(is_gone(pid) and is_gone(self.child_pids()[0]))
+    def test_the_search_finds_only_own_processes(self):
+        # A search that starts in a group leader must not take process 0 for a member of its group
+        script = """
+import subprocess, sys
+import psutil
+from openevolve.evaluation_process import _tree
+
+child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+found = {process.pid for process in _tree([psutil.Process()])}
+child.communicate(b"\\n")
+print({psutil.Process().pid, child.pid} <= found and len(found) < 5)
+"""
+        command = [sys.executable, "-c", script]
+        run = subprocess.run(command, capture_output=True, text=True, start_new_session=True)
+        self.assertEqual(run.stdout.strip(), "True", run.stderr)
+
+    @needs_posix
+    def test_the_search_never_returns_an_older_process(self):
+        child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        self.addCleanup(child.communicate, b"\n")
+        root = psutil.Process(child.pid)
+        with patch("os.getpgid", return_value=child.pid):  # as if all were in its group
+            found = _tree([root])
+        self.assertIn(root, found)
+        self.assertNotIn(psutil.Process(), found)
+        self.assertGreaterEqual(min(p.create_time() for p in found), root.create_time())
 
     def test_edited_evaluator_does_not_stop_a_running_program(self):
         evaluator = self.evaluator(
@@ -397,7 +420,8 @@ if __name__ == "__main__":
                 process.communicate(timeout=20)
                 self.assertTrue(is_gone(pid, seconds=10))
         self.assertEqual([is_gone(pid) for pid in self.child_pids()], [True, True])
-        self.assertFalse((self.directory / "scratch").exists())
+        if not WINDOWS:
+            self.assertFalse((self.directory / "scratch").exists())
 
 
 class TestMemoryLimit(ProcessTestCase):
@@ -425,7 +449,7 @@ class TestMemoryLimit(ProcessTestCase):
 
     def test_a_failed_look_does_not_fail_the_program(self):
         evaluator = self.evaluator(memory_limit_mb=500)
-        with patch("openevolve.evaluation_process._processes", side_effect=BlockingIOError):
+        with patch("psutil.Process.memory_info", side_effect=psutil.AccessDenied):
             metrics, _ = self.evaluate(evaluator, "time.sleep(0.5)")
         self.assertEqual(metrics["combined_score"], 1.0)
 
@@ -477,7 +501,7 @@ class TestRun(ProcessTestCase):
     def test_run_goes_on_after_every_kind_of_failure(self):
         memory = "kept = np.ones(900 << 17)\ntime.sleep(60)"
         programs = ["os.abort()", HOLDS_THE_GIL, "sys.exit(0)", memory, "pass", GOOD + "  # 2"]
-        engine, added = self.run_programs(programs, timeout=3, memory_limit_mb=700)
+        engine, added = self.run_programs(programs, timeout=2, memory_limit_mb=700)
         self.assertEqual([p.metrics for p in added[1:5]], [FAILED, TIMED_OUT, FAILED, FAILED])
         self.assertEqual([p.metrics["combined_score"] for p in added[5:]], [1.0, 0.5])
         prompt = PromptSampler(PromptConfig()).build_prompt(
@@ -485,7 +509,7 @@ class TestRun(ProcessTestCase):
             program_metrics=added[1].metrics,
             program_artifacts=engine.database.get_artifacts(added[1].id),
         )
-        self.assertIn("SIGABRT", prompt["user"])
+        self.assertIn(ABORTED, prompt["user"])
         pids = {int(p.metrics["pid"]) for p in added if "pid" in p.metrics}
         self.assertEqual([is_gone(pid) for pid in pids], [True, True])
 
@@ -498,7 +522,7 @@ class TestRun(ProcessTestCase):
         def interrupt():
             while len(self.child_pids()) < 2:
                 time.sleep(0.05)
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
 
         threading.Thread(target=interrupt, daemon=True).start()
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])

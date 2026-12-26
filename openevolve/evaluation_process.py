@@ -19,7 +19,6 @@ import os
 import pickle
 import random
 import signal
-import subprocess
 import sys
 import threading
 import time
@@ -28,10 +27,11 @@ from contextlib import suppress
 from dataclasses import replace
 from multiprocessing.pool import RemoteTraceback
 from multiprocessing.util import Finalize
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Collection, List, Optional, Set, Tuple
 
 import cloudpickle
 import numpy as np
+import psutil
 
 from openevolve.config import EvaluatorConfig
 from openevolve.evaluation_result import EvaluationResult
@@ -43,80 +43,85 @@ STAGES = ("evaluate", "evaluate_stage1", "evaluate_stage2", "evaluate_stage3")
 
 # Seconds that ended processes get to clean up after SIGTERM, before SIGKILL
 TERM_GRACE = 5.0
-# Seconds between two looks at a running evaluation
-LOOK_INTERVAL = 0.1
+# Seconds between two looks at a running evaluation, and between two searches for its children
+LOOK_INTERVAL = 0.02
+SEARCH_INTERVAL = 1.0
 
 
-class _Process(NamedTuple):
-    parent: int
-    group: int
-    memory_kb: int
+def _start_time(process: psutil.Process) -> float:
+    """When the process started, or 0 if that cannot be found out any more."""
+    try:
+        return process.create_time()
+    except psutil.Error:
+        return 0.0
 
 
-def _processes(pids: Optional[Iterable[int]] = None) -> Dict[int, _Process]:
-    """The given processes, or all of this machine, without those that have ended."""
-    if sys.platform.startswith("linux"):
-        page_kb = os.sysconf("SC_PAGE_SIZE") // 1024
-        found = {}
-        for pid in pids if pids is not None else filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{pid}/stat", "rb") as file:
-                    # The name in parentheses may hold anything, even half a character
-                    fields = file.read().rsplit(b")", 1)[1].split()
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-            if fields[0] not in b"ZX":
-                found[int(pid)] = _Process(
-                    int(fields[1]), int(fields[2]), int(fields[21]) * page_kb
-                )
-        return found
+def _tree(roots: Collection[psutil.Process]) -> Set[psutil.Process]:
+    """The roots, what their ended children left behind, and all descendants of these.
 
-    selection = ["-A"] if pids is None else ["-p", ",".join(map(str, pids))]
-    command = ["ps", *selection, "-o", "pid=,ppid=,pgid=,rss=,state="]
-    output = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    rows = [line.split() for line in output.stdout.splitlines()]
-    return {int(row[0]): _Process(*map(int, row[1:4])) for row in rows if row[4][0] != "Z"}
+    Nothing that started before the first root is returned. A mistake in the search can then
+    never reach the other programs of the user.
+    """
+    roots = {root for root in roots if _start_time(root)}
+    if not roots:
+        return set()
+    members: Set[psutil.Process] = set()
 
+    def add(process: psutil.Process) -> None:
+        if process not in members:
+            members.add(process)
+            with suppress(psutil.Error):
+                members.update(process.children(recursive=True))
 
-def _tree(roots: Iterable[int]) -> Dict[int, _Process]:
-    """The roots, their process groups and all descendants of these."""
-    table = _processes()
-    members = {pid: p for pid, p in table.items() if pid in roots or p.group in roots}
-    while True:
-        children = {pid: p for pid, p in table.items() if p.parent in members}
-        if children.keys() <= members.keys():
-            return members
-        members.update(children)
+    for root in roots:
+        add(root)
+    numbers = {root.pid for root in roots}
+    for process in psutil.process_iter():
+        if process.pid == 0:
+            continue  # os.getpgid(0) is the group of the caller, not of process 0
+        with suppress(psutil.Error, OSError):
+            # Without its parent, a process still has its group, or on Windows the parent's number
+            origin = process.ppid() if psutil.WINDOWS else os.getpgid(process.pid)
+            if origin in numbers:
+                add(process)
+    first = min(map(_start_time, roots))
+    return {process for process in members if _start_time(process) >= first}
 
 
-def end_processes(*roots: int) -> None:
+def _runs(process: psutil.Process) -> bool:
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+def end_processes(*roots: psutil.Process) -> None:
     """End processes with their process groups and all their descendants.
 
     They get SIGTERM first, so that an evaluator can remove its containers or files. What
-    still runs after TERM_GRACE seconds gets SIGKILL. The caller itself is spared.
+    still runs after TERM_GRACE seconds gets SIGKILL. The caller itself is spared. Windows
+    has no such signals and ends them at once.
     """
 
-    def look(function: Callable, pids: Iterable[int]) -> Dict[int, _Process]:
-        try:
-            return {pid: p for pid, p in function(pids).items() if pid != os.getpid()}
-        except OSError as e:
-            logger.warning(f"Could not list the processes of an evaluation: {e}")
-            return {}  # the signals still reach the process groups of the roots
+    def send(signum: int, members: Set[psutil.Process]) -> None:
+        for process in members:
+            with suppress(psutil.Error):
+                process.send_signal(signum)
+        if not psutil.WINDOWS:
+            # Only groups that a root or a member leads. They reach what started meanwhile
+            leaders = {process.pid for process in (*roots, *members)}
+            for group in leaders - {os.getpgrp()}:
+                with suppress(OSError):
+                    os.killpg(group, signum)
 
-    def send(signum: int, members: Dict[int, _Process]) -> None:
-        groups = {*roots, *(process.group for process in members.values())} - {os.getpgrp()}
-        for function, ids in ((os.kill, members), (os.killpg, groups)):
-            for number in ids:
-                with suppress(ProcessLookupError, PermissionError):
-                    function(number, signum)
-
-    members = look(_tree, roots)
+    caller = {psutil.Process()}
+    members = _tree(roots) - caller
     send(signal.SIGTERM, members)
     deadline = time.monotonic() + TERM_GRACE
-    while members and time.monotonic() < deadline:
+    # Not psutil.wait_procs(), which would take the exit code away from multiprocessing
+    while any(map(_runs, members)) and time.monotonic() < deadline:
         time.sleep(0.02)
-        members = look(_processes, members)
-    send(signal.SIGKILL, look(_tree, (*roots, *members)))
+    send(getattr(signal, "SIGKILL", signal.SIGTERM), _tree({*roots, *members}) - caller)
 
 
 def _plain(value: Any, unknown: Callable[[Any], Any]) -> Any:
@@ -172,16 +177,19 @@ def _failure(error: BaseException) -> Tuple:
 
 def _end_with_worker() -> None:
     mp.parent_process().join()
-    end_processes(os.getpid())
-    os.killpg(0, signal.SIGKILL)
+    end_processes(psutil.Process())
+    if not psutil.WINDOWS:
+        os.killpg(0, signal.SIGKILL)
+    os._exit(1)
 
 
 def _serve(connection: Any, start: bytes, random_state: Tuple, numpy_state: Tuple) -> None:
     """Load the evaluator, then answer one request after another."""
-    os.setsid()
+    if not psutil.WINDOWS:
+        os.setsid()
     this_process = os.getpid()
     # Runs after the atexit functions of the evaluator, which are registered later
-    atexit.register(end_processes, this_process)
+    atexit.register(end_processes, psutil.Process())
     random.setstate(random_state)
     np.random.set_state(numpy_state)
     threading.Thread(target=_end_with_worker, daemon=True).start()
@@ -195,7 +203,8 @@ def _serve(connection: Any, start: bytes, random_state: Tuple, numpy_state: Tupl
             reply = _failure(e)
         if os.getpid() != this_process:
             os._exit(0)  # a child that the program forked came back out of evaluate()
-        signal.setitimer(signal.ITIMER_REAL, 0)  # an alarm must not hit the next program
+        if not psutil.WINDOWS:
+            signal.setitimer(signal.ITIMER_REAL, 0)  # an alarm must not hit the next program
         for stream in (sys.stdout, sys.stderr):
             with suppress(Exception):
                 stream.flush()
@@ -249,13 +258,13 @@ def _wait_for_exit_code(process: Any) -> Optional[int]:
     return process.exitcode
 
 
-def _stop(process: Any, connection: Any, idle: threading.Event) -> None:
+def _stop(process: Any, root: psutil.Process, connection: Any, idle: threading.Event) -> None:
     if idle.is_set():
         connection.close()  # it then ends by itself and runs atexit functions
         _wait_for_exit_code(process)
     if process.exitcode is not None:
         return  # its number may already belong to another process
-    end_processes(process.pid)
+    end_processes(root)
     if _wait_for_exit_code(process) is None:
         logger.warning(f"Evaluation process {process.pid} did not exit")
 
@@ -267,7 +276,7 @@ class _EvaluationProcess:
         self.generation = generation
         self.used = False
         self._memory_limit_mb = memory_limit_mb
-        self._members: Dict[int, _Process] = {}
+        self._members: Set[psutil.Process] = set()
         context = mp.get_context("spawn")
         self._connection, theirs = context.Pipe()
         self.handle = context.Process(
@@ -277,9 +286,11 @@ class _EvaluationProcess:
         )
         self.handle.start()
         theirs.close()
+        self._root = psutil.Process(self.handle.pid)
+        self._root.create_time()  # is kept, so that _tree() works after the process has ended
         self._idle = threading.Event()  # set while the process waits for a request
         # Runs once: when called, when this object is dropped, or when the worker exits
-        stop_arguments = (self.handle, self._connection, self._idle)
+        stop_arguments = (self.handle, self._root, self._connection, self._idle)
         self.stop = Finalize(self, _stop, stop_arguments, exitpriority=100)
 
     def request(self, stage: str, program_path: str, timeout: float) -> Tuple:
@@ -292,7 +303,7 @@ class _EvaluationProcess:
     def receive(self, timeout: Optional[float] = None) -> Tuple:
         """Wait for a complete reply. Raises if the time, the process or its memory ends first."""
         deadline = math.inf if timeout is None else time.monotonic() + timeout
-        looks = 0
+        next_search = 0.0
         while True:
             wait = min(LOOK_INTERVAL, deadline - time.monotonic())
             if wait <= 0:
@@ -310,25 +321,26 @@ class _EvaluationProcess:
             if ended:
                 raise self._crash()
             if self._memory_limit_mb is not None:
-                self._check_memory(find_new=looks % 10 == 0)
-                looks += 1
+                if time.monotonic() >= next_search:
+                    self._members = _tree([self._root])
+                    next_search = time.monotonic() + SEARCH_INTERVAL
+                self._check_memory()
 
     def _crash(self) -> EvaluationProcessError:
         """End what the ended process has left behind and describe how it ended."""
         code = _wait_for_exit_code(self.handle)
-        end_processes(self.handle.pid)
+        end_processes(self._root)
         reason = f"exit code {code}"
         with suppress(TypeError, ValueError):  # not a signal, or one without a name
             reason = signal.Signals(-code).name
         return EvaluationProcessError(f"The evaluation process ended with {reason}", "crash")
 
-    def _check_memory(self, find_new: bool) -> None:
+    def _check_memory(self) -> None:
         """Compare the resident memory of the process and its descendants with the limit."""
-        try:
-            self._members = _tree([self.handle.pid]) if find_new else _processes(self._members)
-        except OSError:
-            return
-        used = sum(process.memory_kb for process in self._members.values()) / 1024
+        used = 0.0
+        for process in self._members:
+            with suppress(psutil.Error):
+                used += process.memory_info().rss / 2**20
         if used > self._memory_limit_mb:
             raise EvaluationProcessError(
                 f"The evaluation used {used:.0f} MB, memory_limit_mb is {self._memory_limit_mb}",
@@ -345,8 +357,6 @@ class EvaluationProcesses:
     """
 
     def __init__(self, config: EvaluatorConfig, evaluation_file: str):
-        if sys.platform == "win32":
-            raise ValueError("evaluator.isolation 'process' does not work on Windows")
         self._config = config
         self._start_arguments = cloudpickle.dumps((config, evaluation_file))
         self._lock = threading.Lock()

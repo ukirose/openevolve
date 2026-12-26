@@ -178,7 +178,7 @@ that crashes the interpreter takes the worker with it. To stop such programs, se
 
 ```yaml
 evaluator:
-  isolation: process      # default: none. Windows is not supported
+  isolation: process      # default: none
   timeout: 300
   memory_limit_mb: 4096   # optional, works only with isolation: process
 ```
@@ -190,14 +190,15 @@ that program. The reason is recorded, and the next program gets a fresh process.
 - **This is not a sandbox.** Programs still have your files, your network, and your
   environment, including API keys. For code that you do not trust, use a container.
 - `memory_limit_mb` counts the resident memory of the evaluation process and all its
-  children, measured about every 0.1 seconds while a program is evaluated. A new child
+  children, measured about 50 times per second while a program is evaluated. A new child
   counts after about a second. A program that allocates fast can pass the limit before it is
   stopped. Memory that forked children share counts once for each child.
 - A program that ends a process in which others ran before runs once more in a fresh
   process, because an earlier program can be the cause. Both runs share one `timeout`.
 - Processes get SIGTERM, and SIGKILL 5 seconds later. `atexit` functions do not run then. To
   remove containers or files after a timeout, handle SIGTERM in your evaluator or in the
-  child process that owns them, and end the handler with `os._exit()`.
+  child process that owns them, and end the handler with `os._exit()`. Windows has no
+  SIGTERM, so there the processes end at once.
 - A child process in a session of its own can survive when the process that started it ends
   first, for example in a crash.
 - Metrics must be numbers, strings, `None`, NumPy values, or lists and dicts of these.
