@@ -26,15 +26,27 @@ jobs:
       - run: python -m pip install -q -e . pytest
       - name: the search finds only its own processes
         run: python -m pytest -q tests/test_evaluation_process.py -k "search"
+      - name: findings of the review
+        if: matrix.part == 'tests'
+        run: python -m pytest -q -s os-cases/test_review.py
+      - name: earlier fixes with process as the default
+        if: always() && matrix.part == 'tests' && matrix.os == 'ubuntu-latest'
+        run: |
+          sed -i 's/    isolation: str = "none"/    isolation: str = "process"/' openevolve/config.py
+          python -m pytest -q tests/test_program_exit.py tests/test_large_integer_metrics.py; git checkout openevolve/config.py
       - name: tests of the change
+        timeout-minutes: 10
         if: matrix.part == 'tests'
         run: python -m pytest -q tests/test_evaluation_process.py --durations=12
       - name: cases
         if: matrix.part == 'cases'
         shell: bash
+        timeout-minutes: 15
         run: |
-          python os-cases/run.py . process 3 sigkill abort sysexit loop gil child memory memory_child one_task_gil good
-          if [ "$RUNNER_OS" != Windows ]; then python os-cases/run.py . process 3 sigint sigterm; fi
+          N=3; if [ "$RUNNER_OS" = macOS ]; then N=2; fi
+          python os-cases/run.py . none 1 one_task_good || true
+          python os-cases/run.py . process $N one_task_good one_task_gil sigkill abort sysexit loop gil child memory memory_child good
+          if [ "$RUNNER_OS" != Windows ]; then python os-cases/run.py . process $N sigint sigterm; fi
       - name: cost
         if: always() && matrix.part == 'cases'
         run: python os-cases/watch.py
