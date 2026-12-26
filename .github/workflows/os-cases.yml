@@ -1,0 +1,61 @@
+name: os cases
+on:
+  push:
+    branches: [evaluation-isolation-os]
+permissions:
+  contents: read
+jobs:
+  cases:
+    name: ${{ matrix.os }} ${{ matrix.python }} ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        python: ['3.10', '3.13']
+        part: [tests, crash, hang, rest]
+        include:
+          - {part: crash, cases: sigkill abort sysexit good}
+          - {part: hang, cases: loop gil child one_task_gil}
+          - {part: rest, cases: memory memory_child one_task_good}
+    env:
+      PYTHONUTF8: '1'
+      OPENAI_API_KEY: test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
+      - run: python -m pip install -q -e . pytest
+      - name: tests of the change and of the review
+        if: matrix.part == 'tests'
+        run: python -m pytest -q tests/test_evaluation_process.py os-cases/test_review.py --durations=5
+      - name: cases
+        if: matrix.part != 'tests'
+        run: python os-cases/run.py . process 5 ${{ matrix.cases }}
+      - name: stops
+        if: matrix.part == 'rest' && runner.os != 'Windows'
+        run: python os-cases/run.py . process 5 sigint sigterm
+      - name: cost
+        if: always() && matrix.part == 'rest'
+        run: python os-cases/watch.py
+      - if: always() && matrix.part == 'rest'
+        run: python os-cases/cost.py
+  main:
+    name: main ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.13']
+    env:
+      OPENAI_API_KEY: test
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
+      - run: python -m pip install -q -e . && git worktree add -q ../main f5404bca
+      - run: python os-cases/run.py ../main none 5 sigkill abort gil memory
