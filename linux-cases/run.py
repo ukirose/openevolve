@@ -1,0 +1,138 @@
+"""run.py TREE ISOLATION REPEATS CASE...: the real command line with two bad programs in 24. One line per run.
+
+With isolation "process" every run has to pass, and the script ends with 1 when one does not.
+"""
+import glob, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GROW = "k = []\n    for i in range(30): k.append(bytearray(b'x') * (100 << 20)); time.sleep(0.1)\n    return dict(combined_score=1.0)"
+PROGRAMS = {
+    "good": "def go():\n    return dict(combined_score=1.0)",
+    "sigkill": "import os, signal\ndef go(): os.kill(os.getpid(), signal.SIGKILL)",
+    "abort": "import os\ndef go(): os.abort()",
+    "sysexit": "import sys as s\ndef go(): s.exit(3)",
+    "loop": "import math\ndef go():\n    while True: pass",
+    "gil": "import cmath\ndef go(): return sum(range(10**13))",
+    "child": "import subprocess\ndef go(): subprocess.run(['sleep', '4802'], start_new_session=True)",
+    "memory": "import time, resource\ndef go():\n    " + GROW,
+    "memory_child": "import subprocess, sys\ndef go(): subprocess.run([sys.executable, '-c', 'import time; x = bytearray(b\"x\") * (900 << 20); time.sleep(20)'], start_new_session=True)",
+}
+REASON = {
+    "sigkill": "SIGKILL", "abort": "SIGABRT", "memory": "memory", "memory_child": "memory",
+}
+
+
+def ours(mark):
+    """Living processes of this run, by a mark in their environment."""
+    found = []
+    for entry in glob.glob("/proc/[0-9]*"):
+        try:
+            if mark.encode() not in open(entry + "/environ", "rb").read():
+                continue
+            state = open(entry + "/stat", "rb").read().rsplit(b") ", 1)[1][:1]
+            command = open(entry + "/cmdline", "rb").read().replace(b"\0", b" ").decode()[:70]
+        except OSError:
+            continue
+        if state != b"Z" and "fake_server.py" not in command:
+            found.append((int(entry[6:]), command))
+    return found
+
+
+def run(tree, isolation, case):
+    stop = {"sigint": signal.SIGINT, "sigterm": signal.SIGTERM}.get(case)
+    one_task = case.startswith("one_task_")
+    name = "loop" if stop else case.replace("one_task_", "")
+    iters = 200 if stop else 12 if one_task else 24
+    folder = tempfile.mkdtemp(prefix=f"{case}-")
+    mark = f"LINUX_CASE={os.path.basename(folder)}"
+    with open(f"{folder}/bad.py", "w") as f:
+        f.write(PROGRAMS[name])
+    process = isolation == "process"
+    lines = [
+        f"max_iterations: {iters}", "checkpoint_interval: 5", "diff_based_evolution: false",
+        "max_tasks_per_child: 1" if one_task else "",
+        "llm: {primary_model: fake, api_base: 'http://127.0.0.1:1/v1', temperature: 0.7}",
+        "database: {num_islands: 2, population_size: 100}",
+        "evaluator:", "  timeout: 3", "  max_retries: 0", "  cascade_evaluation: false",
+        "  parallel_evaluations: 2",
+        "  isolation: process" if process else "",
+        "  memory_limit_mb: 500" if process and name.startswith("memory") else "",
+    ]
+    with open(f"{folder}/c.yaml", "w") as f:
+        f.write("\n".join(line for line in lines if line) + "\n")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    which = list(range(4, 200, 4)) if stop else [4, 8] if one_task else [8, 12]
+    env = {**os.environ, "REPLY_DELAY": "0.5" if stop else "0"}
+    server = subprocess.Popen(
+        [sys.executable, f"{HERE}/fake_server.py", str(port), f"{folder}/bad.py", json.dumps(which)], env=env
+    )
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), 1).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+    os.makedirs(f"{folder}/tmp")
+    env = {
+        **os.environ, "PYTHONPATH": tree, "OPENAI_API_KEY": "test", "OMP_NUM_THREADS": "1",
+        "TMPDIR": f"{folder}/tmp", "LINUX_CASE": os.path.basename(folder),
+    }
+    log = open(f"{folder}/log", "wb")
+    begin = time.time()
+    p = subprocess.Popen(
+        [sys.executable, "-m", "openevolve.cli", f"{HERE}/initial_program.py", f"{HERE}/evaluator.py",
+         "--config", f"{folder}/c.yaml", "--output", f"{folder}/o", "--api-base", f"http://127.0.0.1:{port}/v1"],
+        env=env, cwd=folder, stdout=log, stderr=log, start_new_session=True,
+    )
+    if stop:
+        time.sleep(6)
+        if p.poll() is None:
+            os.kill(p.pid, stop)
+        stopped = time.time()
+    try:
+        code = p.wait(60)
+    except subprocess.TimeoutExpired:
+        code = "still running after 60 s"
+    took = time.time() - (stopped if stop else begin)
+    time.sleep(2)
+    left = ours(mark)
+    for pid, _ in left:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    server.kill()
+    server.wait()
+    text = open(f"{folder}/log", errors="replace").read()
+    evaluated = len(set(re.findall(r"Iteration (\d+): Program", text)))
+    failed = 0
+    checkpoints = sorted(glob.glob(f"{folder}/o/checkpoints/checkpoint_*"), key=lambda c: int(c.rsplit("_", 1)[1]))
+    if checkpoints:
+        for path in glob.glob(checkpoints[-1] + "/programs/*.json"):
+            program = json.load(open(path))
+            if program["code"].startswith(PROGRAMS[name].splitlines()[0]) and "error" in program["metrics"]:
+                failed += 1
+    prompts = open(f"{folder}/prompts", errors="replace").read()
+    told = REASON.get(name, "") in prompts
+    if stop:
+        good = code != "still running after 60 s" and took < 15 and not left
+    else:
+        good = code == 0 and evaluated == iters and not left and (name == "good" or failed == 2)
+    print(
+        f"{'ok  ' if good else 'FAIL'} {case:14} exit {code} in {took:.1f} s, evaluated {evaluated} of {iters}, "
+        f"bad programs with an error {failed}, reason in a later prompt {told if name in REASON else '-'}, left {left}",
+        flush=True,
+    )
+    if not good and process:
+        print("\n".join(text.splitlines()[-25:]), flush=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    return good
+
+
+if __name__ == "__main__":
+    tree, isolation, repeats = os.path.abspath(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+    results = [run(tree, isolation, case) for case in sys.argv[4:] for _ in range(repeats)]
+    print(f"{sum(results)} of {len(results)} runs passed")
+    sys.exit(isolation == "process" and not all(results))

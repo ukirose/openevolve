@@ -1,0 +1,39 @@
+name: linux cases
+on:
+  push:
+    branches: [evaluation-process-linux]
+permissions:
+  contents: read
+jobs:
+  cases:
+    name: ${{ matrix.part }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.13']
+        part: [crash, hang, memory, stop, main]
+        include:
+          - {part: crash, cases: sigkill abort sysexit good}
+          - {part: hang, cases: loop gil child one_task_gil}
+          - {part: memory, cases: memory memory_child}
+          - {part: stop, cases: sigint sigterm one_task_good}
+          - {part: main, cases: abort sigkill sysexit gil}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@v5
+        with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
+      - run: pip install -q -e .
+      - name: branch
+        if: matrix.part != 'main'
+        run: python linux-cases/run.py . process 5 ${{ matrix.cases }}
+      - name: main, for comparison
+        if: matrix.part == 'main'
+        run: |
+          git worktree add -q ../main 79998ef3
+          python linux-cases/run.py ../main none 5 ${{ matrix.cases }}
+      - name: cost of a call
+        if: matrix.part == 'stop'
+        run: python linux-cases/cost.py
