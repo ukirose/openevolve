@@ -825,6 +825,8 @@ def _terminate_process_pool(executor: ProcessPoolExecutor, with_children: bool =
 
         from openevolve.evaluation_process import end_processes
 
+        # Before the rest, or the pool replaces a worker that ends in the meantime
+        executor.shutdown(wait=False, cancel_futures=True)
         workers = []
         for process in processes:
             with suppress(psutil.NoSuchProcess):

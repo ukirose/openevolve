@@ -332,16 +332,29 @@ print({psutil.Process().pid, child.pid} <= found and len(found) < 5)
         run = subprocess.run(command, capture_output=True, text=True, start_new_session=True)
         self.assertEqual(run.stdout.strip(), "True", run.stderr)
 
-    @needs_posix
-    def test_the_search_never_returns_an_older_process(self):
-        child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
-        self.addCleanup(child.communicate, b"\n")
-        root = psutil.Process(child.pid)
-        with patch("os.getpgid", return_value=child.pid):  # as if all were in its group
-            found = _tree([root])
+    def test_the_search_ignores_numbers_that_were_used_again(self):
+        def start():
+            child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+            self.addCleanup(child.communicate, b"\n")
+            time.sleep(0.05)  # start times on Linux have steps of 0.01 s
+            return psutil.Process(child.pid)
+
+        stranger, root = start(), start()
+        ppid = psutil.Process.ppid
+        with patch.object(psutil.Process, "ppid", lambda process: root.pid):
+            self.assertEqual({stranger, psutil.Process()} & _tree([root]), set())
+
+        # The stranger is younger than this process, but older than its supposed parent
+        def reported(process):
+            return root.pid if process == stranger else ppid(process)
+
+        no_groups = patch("os.getpgid", return_value=-1, create=True)
+        with no_groups, patch.object(psutil.Process, "ppid", reported):
+            found = _tree([psutil.Process()])
         self.assertIn(root, found)
-        self.assertNotIn(psutil.Process(), found)
-        self.assertGreaterEqual(min(p.create_time() for p in found), root.create_time())
+        self.assertNotIn(stranger, found)
+        with patch.object(psutil.Process, "is_running", return_value=False):
+            self.assertEqual(_tree([root]), set())  # an ended root whose number is in use
 
     def test_edited_evaluator_does_not_stop_a_running_program(self):
         evaluator = self.evaluator(

@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import defaultdict
 from contextlib import suppress
 from dataclasses import replace
 from multiprocessing.pool import RemoteTraceback
@@ -57,35 +58,34 @@ def _start_time(process: psutil.Process) -> float:
 
 
 def _tree(roots: Collection[psutil.Process]) -> Set[psutil.Process]:
-    """The roots, what their ended children left behind, and all descendants of these.
+    """The roots, all their descendants, and the process groups that these lead.
 
-    Nothing that started before the first root is returned. A mistake in the search can then
-    never reach the other programs of the user.
+    Numbers of ended processes are used again. So a process belongs to its parent or group
+    leader only if it is younger. Without this check, a search can reach programs of the user.
     """
-    roots = {root for root in roots if _start_time(root)}
-    if not roots:
-        return set()
-    members: Set[psutil.Process] = set()
-
-    def add(process: psutil.Process) -> None:
-        if process not in members:
-            members.add(process)
-            with suppress(psutil.Error):
-                members.update(process.children(recursive=True))
-
-    for root in roots:
-        add(root)
-    numbers = {root.pid for root in roots}
+    followers = defaultdict(list)
     for process in psutil.process_iter():
         if process.pid == 0:
             continue  # os.getpgid(0) is the group of the caller, not of process 0
         with suppress(psutil.Error, OSError):
-            # Without its parent, a process still has its group, or on Windows the parent's number
-            origin = process.ppid() if psutil.WINDOWS else os.getpgid(process.pid)
-            if origin in numbers:
-                add(process)
-    first = min(map(_start_time, roots))
-    return {process for process in members if _start_time(process) >= first}
+            followers[process.ppid()].append(process)
+            if not psutil.WINDOWS:  # which has no groups
+                followers[os.getpgid(process.pid)].append(process)
+
+    members: Set[psutil.Process] = set()
+    waiting = [root for root in roots if _start_time(root) and not _lost_its_number(root)]
+    while waiting:
+        leader = waiting.pop()
+        if leader not in members:
+            members.add(leader)
+            start = _start_time(leader)
+            waiting += [p for p in followers[leader.pid] if _start_time(p) >= start]
+    return members
+
+
+def _lost_its_number(process: psutil.Process) -> bool:
+    """Whether the process has ended and another one has its number now."""
+    return not process.is_running() and psutil.pid_exists(process.pid)
 
 
 def _runs(process: psutil.Process) -> bool:
@@ -104,24 +104,30 @@ def end_processes(*roots: psutil.Process) -> None:
     """
 
     def send(signum: int, members: Set[psutil.Process]) -> None:
-        for process in members:
-            with suppress(psutil.Error):
-                process.send_signal(signum)
-        if not psutil.WINDOWS:
-            # Only groups that a root or a member leads. They reach what started meanwhile
-            leaders = {process.pid for process in (*roots, *members)}
-            for group in leaders - {os.getpgrp()}:
-                with suppress(OSError):
-                    os.killpg(group, signum)
+        leaders = {process.pid for process in (*roots, *members)}
+        groups = set()
+        for process in members - caller:
+            with suppress(psutil.Error, OSError):
+                group = 0 if psutil.WINDOWS else os.getpgid(process.pid)
+                if group in leaders and group != own_group and process.is_running():
+                    groups.add(group)  # with what has joined it since the search
+                else:
+                    process.send_signal(signum)
+        for group in groups:
+            with suppress(OSError):
+                os.killpg(group, signum)
 
     caller = {psutil.Process()}
-    members = _tree(roots) - caller
+    own_group = 0 if psutil.WINDOWS else os.getpgrp()
+    members = _tree(roots)
     send(signal.SIGTERM, members)
     deadline = time.monotonic() + TERM_GRACE
     # Not psutil.wait_procs(), which would take the exit code away from multiprocessing
-    while any(map(_runs, members)) and time.monotonic() < deadline:
+    while any(map(_runs, members - caller)) and time.monotonic() < deadline:
         time.sleep(0.02)
-    send(getattr(signal, "SIGKILL", signal.SIGTERM), _tree({*roots, *members}) - caller)
+    # What still runs may have lost its parent, and then no root leads to it
+    members = _tree({*roots, *filter(_runs, members)})
+    send(getattr(signal, "SIGKILL", signal.SIGTERM), members)
 
 
 def _plain(value: Any, unknown: Callable[[Any], Any]) -> Any:
