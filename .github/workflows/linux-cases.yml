@@ -18,5 +18,17 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '${{ matrix.python }}', cache: pip, cache-dependency-path: pyproject.toml}
       - run: pip install -q -e .
+      - name: what a crash costs on this machine
+        run: |
+          cat /proc/sys/kernel/core_pattern; ulimit -c
+          for i in 1 2 3; do python -c "
+          import subprocess, sys, time
+          t = time.time(); subprocess.run([sys.executable, '-c', 'import numpy, os; os.abort()'], stderr=-3)
+          print(f'numpy and abort {time.time() - t:.2f} s')
+          t = time.time(); subprocess.run([sys.executable, '-c', 'import numpy, os; os.kill(os.getpid(), 9)'])
+          print(f'numpy and SIGKILL {time.time() - t:.2f} s')"; done
+      - run: python linux-cases/run.py . process 15 abort
       - run: python linux-cases/watch.py
+        if: always()
       - run: python linux-cases/cost.py
+        if: always()

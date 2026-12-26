@@ -34,4 +34,5 @@ async def main():
         print(f"{sys.version.split()[0]} {n:11} {statistics.median(s):.2f} % of a core, rounds {min(s):.2f} to {max(s):.2f} %, processes on the machine {processes}")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

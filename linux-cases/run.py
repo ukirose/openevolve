@@ -122,7 +122,7 @@ def run(tree, isolation, case):
     print(
         f"{'ok  ' if good else 'FAIL'} {case:14} exit {code} in {took:.1f} s, evaluated {evaluated} of {iters}, "
         f"bad programs with an error {failed}, bad programs that became a parent {len(parents)}, "
-        f"reason in a prompt {told if name in REASON else '-'}, blocked in the signal handler {blocked if stop else '-'}, left {len(left)}",
+        f"reason in a prompt {told if name in REASON else '-'}, blocked in the signal handler {blocked if stop else '-'}, timeouts {text.count("Evaluation timed out")}, left {len(left)}",
         flush=True,
     )
     if not good and process:
