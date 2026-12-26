@@ -478,6 +478,10 @@ class OpenEvolve:
                 f"with {len(self.database.programs)} existing programs)"
             )
 
+        if self.config.evaluator.isolation == "process":
+            # From here on the workers evaluate, each with a process of its own
+            self.evaluator.close()
+
         # Initialize improved parallel processing
         try:
             if target_score is not None:

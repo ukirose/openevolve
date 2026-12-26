@@ -555,7 +555,16 @@ class EvaluatorConfig:
     # their meaning.
     result_timeout: Optional[float] = None
 
+    # "none": evaluate() runs in a thread of the worker, which cannot be stopped. "process": it
+    # runs in a process that a crash or a timeout ends without the worker. No sandbox: programs
+    # still have your files, network and API keys. Not on Windows.
+    isolation: str = "none"
+
     def __post_init__(self):
+        if self.isolation not in ("none", "process"):
+            raise ValueError(
+                f"evaluator.isolation must be 'none' or 'process', got {self.isolation!r}"
+            )
         if self.result_timeout is not None:
             validate_result_timeout(self.result_timeout)
 
