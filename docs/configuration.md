@@ -190,7 +190,7 @@ that program. The reason is recorded, and the next program gets a fresh process.
 - **This is not a sandbox.** Programs still have your files, your network, and your
   environment, including API keys. For code that you do not trust, use a container.
 - `memory_limit_mb` counts the resident memory of the evaluation process and all its
-  children, measured about 50 times per second while a program is evaluated. A new child
+  children, measured about 20 times per second while a program is evaluated. A new child
   counts after about a second. A program that allocates fast can pass the limit before it is
   stopped. Memory that forked children share counts once for each child.
 - A program that ends a process in which others ran before runs once more in a fresh

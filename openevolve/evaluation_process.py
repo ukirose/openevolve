@@ -44,7 +44,7 @@ STAGES = ("evaluate", "evaluate_stage1", "evaluate_stage2", "evaluate_stage3")
 # Seconds that ended processes get to clean up after SIGTERM, before SIGKILL
 TERM_GRACE = 5.0
 # Seconds between two looks at a running evaluation, and between two searches for its children
-LOOK_INTERVAL = 0.02
+LOOK_INTERVAL = 0.05
 SEARCH_INTERVAL = 1.0
 
 
@@ -331,8 +331,9 @@ class _EvaluationProcess:
         code = _wait_for_exit_code(self.handle)
         end_processes(self._root)
         reason = f"exit code {code}"
-        with suppress(TypeError, ValueError):  # not a signal, or one without a name
-            reason = signal.Signals(-code).name
+        if code is not None and code < 0:
+            with suppress(ValueError):  # a signal without a name
+                reason = signal.Signals(-code).name
         return EvaluationProcessError(f"The evaluation process ended with {reason}", "crash")
 
     def _check_memory(self) -> None:

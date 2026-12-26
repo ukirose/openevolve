@@ -234,10 +234,11 @@ class TestFailures(ProcessTestCase):
 
     def test_an_earlier_program_does_not_fail_the_next_one(self):
         evaluator = self.evaluator()
-        alarm = "signal.signal(signal.SIGALRM, lambda *_: 1 / 0)\nsignal.alarm(1)"
+        alarm = "signal.signal(signal.SIGALRM, lambda *_: 1 / 0)\n"
+        alarm += "signal.setitimer(signal.ITIMER_REAL, 0.3)"
         programs = [
-            ("threading.Timer(0.5, os._exit, (7,)).start()", 0, False),
-            ("threading.Timer(0.2, os._exit, (7,)).start()", 0.7, False),
+            ("threading.Timer(0.3, os._exit, (7,)).start()", 0, False),
+            ("threading.Timer(0.1, os._exit, (7,)).start()", 0.4, False),
         ]
         if not WINDOWS:
             programs.append((alarm, 0, True))
@@ -245,7 +246,7 @@ class TestFailures(ProcessTestCase):
             with self.subTest(program):
                 pid = self.evaluate(evaluator, program)[0]["pid"]
                 time.sleep(pause)
-                metrics, _ = self.evaluate(evaluator, "time.sleep(1.5)")
+                metrics, _ = self.evaluate(evaluator, "time.sleep(0.6)")
                 self.assertEqual(metrics.get("combined_score"), 1.0)
                 self.assertEqual(metrics["pid"] == pid, same_process)
 
@@ -405,20 +406,22 @@ if __name__ == "__main__":
 """)
         evaluation_file = self.write_evaluator(EVALUATOR + "\nprint('loaded')\n")
         family = self.start_child(IGNORES_SIGTERM) + self.start_tidy_child(False) + "time.sleep(60)"
-        for timeout, *programs in ((60, GOOD), (60, GOOD, family), (2, GOOD, HOLDS_THE_GIL)):
-            with self.subTest(programs):
-                process = subprocess.Popen(
-                    [sys.executable, str(worker), evaluation_file, str(timeout), *programs],
-                    stdout=subprocess.PIPE,
-                    text=True,
-                )
-                self.assertEqual(process.stdout.readline(), "loaded\n")
-                pid = int(process.stdout.readline())
-                if len(programs) > 1:
-                    time.sleep(1)
-                    process.kill()
-                process.communicate(timeout=20)
-                self.assertTrue(is_gone(pid, seconds=10))
+        runs = []
+        for timeout, *programs in ((2, GOOD, HOLDS_THE_GIL), (60, GOOD, family), (60, GOOD)):
+            command = [sys.executable, str(worker), evaluation_file, str(timeout), *programs]
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(process.kill)
+            runs.append((programs, process))
+        pids = []
+        for programs, process in runs:
+            self.assertEqual(process.stdout.readline(), "loaded\n")
+            pids.append(int(process.stdout.readline()))
+            if len(programs) > 1:
+                time.sleep(1)
+                process.kill()
+        for _, process in runs:
+            process.communicate(timeout=20)
+        self.assertEqual([is_gone(pid, seconds=10) for pid in pids], [True] * 3)
         self.assertEqual([is_gone(pid) for pid in self.child_pids()], [True, True])
         if not WINDOWS:
             self.assertFalse((self.directory / "scratch").exists())
@@ -442,7 +445,7 @@ class TestMemoryLimit(ProcessTestCase):
 
     def test_memory_of_earlier_programs_does_not_count(self):
         evaluator = self.evaluator(memory_limit_mb=700)
-        program = "KEPT.append(np.ones(250 << 17))\ntime.sleep(1)"
+        program = "KEPT.append(np.ones(250 << 17))\ntime.sleep(0.3)"
         results = [self.evaluate(evaluator, program)[0] for _ in range(3)]
         self.assertEqual([r.get("combined_score") for r in results], [1.0] * 3)
         self.assertEqual(len({r["pid"] for r in results}), 2)
