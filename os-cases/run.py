@@ -2,7 +2,7 @@
 
 With isolation "process" every run has to pass, and the script ends with 1 when one does not.
 """
-import glob, json, os, random, re, shutil, signal, socket, subprocess, sys, tempfile, time
+import faulthandler, glob, json, os, random, re, shutil, signal, socket, subprocess, sys, tempfile, time
 
 if os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit("This stops processes. Run it only on a GitHub runner.")
@@ -52,6 +52,7 @@ def run(tree, isolation, case):
     name = "loop" if stop else case.replace("one_task_", "")
     iters = 200 if stop else 12 if one_task else 24
     folder = tempfile.mkdtemp(prefix=f"{case}-")
+    faulthandler.dump_traceback_later(100, exit=True)  # where this script stands, if it hangs itself
     mark = os.path.basename(folder)
     with open(f"{folder}/bad.py", "w") as f:
         f.write(PROGRAMS[name])
@@ -109,7 +110,9 @@ def run(tree, isolation, case):
     except subprocess.TimeoutExpired:
         code = "STILL RUNNING"
         p.send_signal(signal.SIGABRT if os.name == "posix" else signal.SIGTERM)  # with faulthandler this writes where every thread stands
-        time.sleep(1)
+        time.sleep(2)
+        now = open(f"{folder}/log", encoding="utf-8", errors="replace").read()
+        print("HANG", now[now.find("Fatal Python error"):][:7000] if "Fatal Python error" in now else now[-2500:], flush=True)
     took = time.time() - (stopped if stop else begin)
     time.sleep(2)
     left = ours(mark)
@@ -149,6 +152,7 @@ def run(tree, isolation, case):
     if not good:
         at = text.find("Fatal Python error")
         print(text[at:at + 6000] if at >= 0 else "\n".join(text.splitlines()[-25:]), flush=True)
+    faulthandler.cancel_dump_traceback_later()
     shutil.rmtree(folder, ignore_errors=True)
     return good
 
